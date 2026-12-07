@@ -1,17 +1,6 @@
 import io
-import os
-from pathlib import Path
 
-os.environ["DATABASE_URL"] = "sqlite:///:memory:"
-# 로컬에 data/admins.csv가 있으면 아래 테스트용 ADMIN_* 환경변수보다 우선 적용되어 관리자 로그인 테스트가 깨진다.
-# 존재하지 않는 경로를 지정해 항상 환경변수 fallback 계정만 쓰도록 격리한다.
-os.environ["ADMINS_CSV_PATH"] = str(Path(__file__).resolve().parent / "__no_admins_for_tests__.csv")
-os.environ["SESSION_SECRET"] = "test-secret"
-os.environ["ADMIN_ID"] = "admin01"
-os.environ["ADMIN_PASSWORD"] = "Admin1234!"
-os.environ["ADMIN2_ID"] = "admin02"
-os.environ["ADMIN2_PASSWORD"] = "Admin2345!"
-
+# 테스트용 환경변수(메모리 DB, 관리자 계정 격리)는 tests/conftest.py에서 앱 import 전에 지정한다.
 from fastapi.testclient import TestClient
 from app.database import Base, engine, sync_students
 from app.main import app
@@ -164,7 +153,7 @@ def test_dummy_full_schedule_preserves_first_choice_targets_and_desk_settings():
                 "weekly_max_a": 8,
                 "weekly_max_b": 4,
                 "daily_max": 2,
-                "two_person_slots": ["월:20", "월:21", "금:20", "금:21"],
+                "two_person_slots": ["월:19", "월:20", "금:19", "금:20"],
             },
         )
         assert desk_response.status_code == 200, desk_response.text
@@ -173,8 +162,10 @@ def test_dummy_full_schedule_preserves_first_choice_targets_and_desk_settings():
         assert run["summary"]["desk_settings"]["weekly_max_b"] == 4
         by_type = {item["student_no"]: item for item in run["student_summary"]}
         assert all(item["desk_hours"] <= (8 if item["work_type"] == "A" else 4) for item in by_type.values())
+        assert len(run["desk_schedule"]["월"]["19"]) <= 2
         assert len(run["desk_schedule"]["월"]["20"]) <= 2
-        assert len(run["desk_schedule"]["월"]["21"]) <= 2
+        # 학기 근로 마감이 21시로 바뀌어 기존 21시 칸(21~22시)은 그리드에서 제거됐다.
+        assert "21" not in run["desk_schedule"]["월"]
 
         excel = client.get("/api/admin/demo/export.xlsx")
         assert excel.status_code == 200
@@ -309,3 +300,208 @@ def test_health_db_ping_returns_503_without_leaking_error(monkeypatch):
         assert response.status_code == 503
         assert response.json() == {"status": "error", "db": "error"}
         assert "secret" not in response.text
+
+
+# ---- 2차 MVP: 근로 모드(학기/방학) ----
+
+PAST_WINDOW = {"start_at": "2020-01-01T09:00", "end_at": "2020-01-02T09:00"}
+
+
+def switch_term_mode(client, mode):
+    """입력을 잠근 뒤 확인까지 거쳐 근로 모드를 바꾼다(지난 기간을 저장해 저장 후에도 입력은 닫힌 상태)."""
+    assert client.post("/api/admin/student-access/lock").status_code == 200
+    response = client.put(
+        "/api/admin/student-access",
+        json={**PAST_WINDOW, "term_mode": mode, "confirm_mode_change": True},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def vacation_full_week_schedule():
+    """방학 평일 10~19시 칸에서 연속 4시간 + 쉬는 1칸 + 연속 4시간 = 하루 8시간 × 5일 = 주 40시간."""
+    from app.validators import default_schedule
+    schedule = default_schedule("vacation")
+    for day in ["월", "화", "수", "목", "금"]:
+        for hour in [10, 11, 12, 13, 15, 16, 17, 18]:
+            schedule[day][str(hour)] = "first"
+    return schedule
+
+
+def test_semester_is_default_and_grid_is_fixed_12_slots():
+    reset_db()
+    from app.validators import default_schedule
+    schedule = default_schedule()
+    assert list(schedule["월"].keys()) == [str(hour) for hour in range(9, 21)]
+    assert all(schedule["월"][str(hour)] == "unselected" for hour in range(9, 21))
+    assert all(schedule["토"][str(hour)] == "unselected" for hour in range(9, 15))
+    assert all(schedule["토"][str(hour)] == "closed" for hour in range(15, 21))
+    with TestClient(app) as client:
+        login_admin(client)
+        status = client.get("/api/admin/student-access").json()
+        assert status["term_mode"] == "semester"
+        assert status["term_mode_label"] == "학기"
+        assert status["schedule_count"] == 0
+
+
+def test_vacation_grid_closes_off_hours_and_saturday():
+    from app.validators import default_schedule, normalize_schedule
+    schedule = default_schedule("vacation")
+    assert list(schedule["월"].keys()) == [str(hour) for hour in range(9, 21)]
+    assert schedule["월"]["9"] == "closed" and schedule["월"]["20"] == "closed"
+    assert all(schedule["금"][str(hour)] == "unselected" for hour in range(10, 20))
+    assert set(schedule["토"].values()) == {"closed"}
+    # 운영하지 않는 칸에 보낸 값은 closed로 강제되고, 예전 21시 칸 값은 버려진다.
+    raw = {"월": {"9": "first", "10": "first", "21": "first"}, "토": {"9": "first"}}
+    normalized = normalize_schedule(raw, "vacation")
+    assert normalized["월"]["9"] == "closed"
+    assert normalized["월"]["10"] == "first"
+    assert "21" not in normalized["월"]
+    assert normalized["토"]["9"] == "closed"
+
+
+def test_mode_change_requires_locked_input_and_confirmation_then_clears_only_schedules():
+    reset_db()
+    seed_student()
+    with TestClient(app) as client:
+        # 입력기간 미설정 = 상시 열림 상태에서 학생이 스케줄을 저장한다.
+        login = client.post("/login/student", data={"name": "테스트학생", "student_no": "20260001"}, follow_redirects=False)
+        assert login.status_code == 303
+        schedule = build_schedule()
+        schedule["월"]["10"] = "first"
+        assert client.put("/api/me/schedule", json={"schedule": schedule, "state": "draft"}).status_code == 200
+        client.post("/logout")
+
+        login_admin(client)
+        # 입력이 열려 있으면 모드를 바꿀 수 없다.
+        opened = client.put("/api/admin/student-access", json={**PAST_WINDOW, "term_mode": "vacation", "confirm_mode_change": True})
+        assert opened.status_code == 409
+        assert client.get("/api/admin/student-access").json()["term_mode"] == "semester"
+
+        # 잠근 뒤에도 확인 없이 바꾸면 초기화될 건수를 안내하고 거부한다.
+        assert client.post("/api/admin/student-access/lock").status_code == 200
+        assert client.get("/api/admin/student-access").json()["schedule_count"] == 1
+        unconfirmed = client.put("/api/admin/student-access", json={**PAST_WINDOW, "term_mode": "vacation"})
+        assert unconfirmed.status_code == 409
+        assert "학기 → 방학으로" in unconfirmed.json()["detail"]
+        assert "1건" in unconfirmed.json()["detail"]
+
+        confirmed = client.put("/api/admin/student-access", json={**PAST_WINDOW, "term_mode": "vacation", "confirm_mode_change": True})
+        assert confirmed.status_code == 200, confirmed.text
+        body = confirmed.json()
+        assert body["mode_changed"] is True
+        assert body["cleared_schedule_count"] == 1
+        assert body["term_mode"] == "vacation"
+        assert body["term_mode_changed_at"]
+        assert body["is_open"] is False
+
+        # 스케줄은 초기화되고, 명단과 변경 이력은 남는다.
+        students = client.get("/api/admin/students").json()["students"]
+        assert len(students) == 1
+        record = client.get(f"/api/admin/students/{students[0]['id']}/schedule").json()
+        assert record["state"] == "not_started"
+        assert record["schedule"]["월"]["9"] == "closed"
+        from app.database import ScheduleAudit, ScheduleRevision, SessionLocal
+        from sqlalchemy import func, select
+        with SessionLocal() as session:
+            assert session.scalar(select(func.count()).select_from(ScheduleRevision)) == 1
+            assert session.scalar(select(func.count()).select_from(ScheduleAudit)) == 1
+
+        # 같은 모드로 다시 저장하면(또는 모드를 생략하면) 기간만 저장되고 아무것도 초기화하지 않는다.
+        same = client.put("/api/admin/student-access", json={**PAST_WINDOW, "term_mode": "vacation"})
+        assert same.status_code == 200
+        assert same.json()["mode_changed"] is False
+        omitted = client.put("/api/admin/student-access", json=PAST_WINDOW)
+        assert omitted.status_code == 200
+        assert omitted.json()["term_mode"] == "vacation"
+
+
+def test_vacation_validation_allows_40_hours_and_blocks_over_the_weekly_limit(monkeypatch):
+    from app.validators import validate_schedule
+    schedule = vacation_full_week_schedule()
+    # 하루 8시간 × 평일 5일 = 40시간은 허용된다.
+    assert validate_schedule(schedule, "vacation")["월"]["10"] == "first"
+    # 현재 운영 칸에서는 하루 8시간 제한 때문에 40시간을 넘길 수 없지만, 주 40시간 검증 자체가 동작하는지 확인한다.
+    monkeypatch.setattr("app.validators.VACATION_MAX_WEEKLY_FIRST_CHOICE_HOURS", 39)
+    try:
+        validate_schedule(schedule, "vacation")
+    except ValueError as exc:
+        assert "방학 중 근로는 주 39시간까지" in str(exc)
+        assert "주 40시간 선택" in str(exc)
+    else:
+        raise AssertionError("방학 주간 상한 초과가 거부되지 않았습니다")
+    # 학기 모드에는 주 40시간 검증이 없다.
+    validate_schedule(schedule, "semester")
+
+
+def test_admin_edit_in_vacation_mode_forces_closed_slots():
+    reset_db()
+    seed_student()
+    with TestClient(app) as client:
+        login_admin(client)
+        switch_term_mode(client, "vacation")
+        student_id = client.get("/api/admin/students").json()["students"][0]["id"]
+        schedule = build_schedule()
+        schedule["월"]["9"] = "first"
+        schedule["월"]["10"] = "first"
+        schedule["토"]["10"] = "first"
+        saved = client.put(f"/api/admin/students/{student_id}/schedule", json={"schedule": schedule, "state": "draft"})
+        assert saved.status_code == 200, saved.text
+        result = saved.json()["schedule"]
+        assert result["월"]["9"] == "closed"
+        assert result["월"]["10"] == "first"
+        assert result["토"]["10"] == "closed"
+
+
+def test_vacation_generation_uses_only_vacation_slots_and_exports_mode():
+    reset_db()
+    with TestClient(app) as client:
+        login_admin(client)
+        switch_term_mode(client, "vacation")
+        assert client.post("/api/admin/demo/generate-students").status_code == 200
+
+        full_response = client.post("/api/admin/demo/generate-full", json={"min_staff": 3})
+        assert full_response.status_code == 200, full_response.text
+        full_run = full_response.json()["run"]
+        assert full_run["summary"]["term_mode"] == "vacation"
+        assert full_run["full_schedule"]["토"] == {}
+        assert sorted(int(hour) for hour in full_run["full_schedule"]["월"]) == list(range(10, 20))
+        assert all(item["target_hours"] == item["full_hours"] for item in full_run["student_summary"])
+
+        desk_response = client.post(
+            "/api/admin/demo/generate-desk",
+            json={"weekly_max_a": 8, "weekly_max_b": 4, "daily_max": 2, "two_person_slots": ["월:9", "월:10", "토:10"]},
+        )
+        assert desk_response.status_code == 200, desk_response.text
+        run = desk_response.json()["run"]
+        assert run["desk_schedule"]["토"] == {}
+        assert sorted(int(hour) for hour in run["desk_schedule"]["월"]) == list(range(10, 20))
+        # 운영하지 않는 칸(월 9시, 토 10시)은 2인 허용 설정에서도 무시된다.
+        assert run["summary"]["desk_settings"]["two_person_slots"] == ["월:10"]
+
+        excel = client.get("/api/admin/demo/export.xlsx")
+        assert excel.status_code == 200
+        from openpyxl import load_workbook
+        workbook = load_workbook(io.BytesIO(excel.content))
+        full_sheet = workbook["전체시간표"]
+        assert [full_sheet.cell(row=row, column=1).value for row in range(5, 17)] == [f"{hour}:00" for hour in range(9, 21)]
+        assert full_sheet.cell(row=5, column=2).value == "운영 안 함"   # 월 9시
+        assert full_sheet.cell(row=6, column=7).value == "운영 안 함"   # 토 10시
+        info = {row[0].value: row[1].value for row in workbook["생성정보"].iter_rows(min_row=2)}
+        assert info["근로 모드"] == "방학"
+
+
+def test_stored_schedule_with_old_21_slot_is_read_without_it():
+    reset_db()
+    seed_student()
+    from app.database import get_student_schedule, save_student_schedule
+    with TestClient(app) as client:
+        login_admin(client)
+        student_id = client.get("/api/admin/students").json()["students"][0]["id"]
+    old = build_schedule()
+    old["월"]["20"] = "first"
+    old["월"]["21"] = "first"
+    save_student_schedule(student_id, old, "draft")
+    record = get_student_schedule(student_id)
+    assert record["schedule"]["월"]["20"] == "first"
+    assert "21" not in record["schedule"]["월"]

@@ -7,12 +7,21 @@ from datetime import datetime, timezone
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, create_engine, delete, select, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, create_engine, delete, func, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.config import DATABASE_URL, DAYS, HOURS, SATURDAY_ACTIVE_HOURS, USERS_CSV
-from app.validators import default_schedule
+from app.config import (
+    DATABASE_URL,
+    DAYS,
+    DEFAULT_TERM_MODE,
+    HOURS,
+    TERM_MODE_LABELS,
+    USERS_CSV,
+    active_hours,
+    normalize_term_mode,
+)
+from app.validators import default_schedule, normalize_schedule
 
 
 class Base(DeclarativeBase):
@@ -98,6 +107,12 @@ SEOUL_TZ = ZoneInfo("Asia/Seoul")
 ACCESS_START_KEY = "student_access_start_utc"
 ACCESS_END_KEY = "student_access_end_utc"
 ACCESS_MANUAL_LOCK_KEY = "student_access_manual_lock"
+TERM_MODE_KEY = "term_mode"
+TERM_MODE_CHANGED_AT_KEY = "term_mode_changed_at"
+
+
+class AccessConflictError(Exception):
+    """현재 학생 입력 상태 때문에 실행할 수 없는 관리자 요청(HTTP 409로 응답)."""
 
 
 def _setting_value(session, key: str) -> str:
@@ -111,6 +126,32 @@ def _set_setting(session, key: str, value: str) -> None:
         session.add(SystemSetting(key=key, value=value))
     else:
         row.value = value
+
+
+def _term_mode(session) -> str:
+    # 저장된 적 없으면 학기로 간주한다(docs/spec.md 5.2).
+    return normalize_term_mode(_setting_value(session, TERM_MODE_KEY))
+
+
+def get_term_mode() -> str:
+    with SessionLocal() as session:
+        return _term_mode(session)
+
+
+def _clear_schedules(session) -> int:
+    """스케줄만 초기화: 학생별 최신 시간표와 생성 결과만 지운다.
+
+    명단·근로유형과 변경 이력(schedule_revisions/schedule_audits)은 남긴다(docs/spec.md 5.8).
+    """
+    count = session.scalar(select(func.count()).select_from(Schedule)) or 0
+    session.execute(delete(Schedule))
+    session.execute(delete(ScheduleRun))
+    return int(count)
+
+
+def schedule_count() -> int:
+    with SessionLocal() as session:
+        return int(session.scalar(select(func.count()).select_from(Schedule)) or 0)
 
 
 def _parse_local_datetime(value: str) -> datetime:
@@ -145,6 +186,8 @@ def student_access_status(now: datetime | None = None) -> dict:
         start_text = _setting_value(session, ACCESS_START_KEY)
         end_text = _setting_value(session, ACCESS_END_KEY)
         manual_lock = _setting_value(session, ACCESS_MANUAL_LOCK_KEY) == "1"
+        term_mode = _term_mode(session)
+        term_mode_changed_at = _setting_value(session, TERM_MODE_CHANGED_AT_KEY)
 
     start = datetime.fromisoformat(start_text) if start_text else None
     end = datetime.fromisoformat(end_text) if end_text else None
@@ -174,20 +217,58 @@ def student_access_status(now: datetime | None = None) -> dict:
         "end_at": _local_input_value(end_text),
         "manual_lock": manual_lock,
         "configured": bool(start and end),
+        "term_mode": term_mode,
+        "term_mode_label": TERM_MODE_LABELS[term_mode],
+        "term_mode_changed_at": term_mode_changed_at or None,
     }
 
 
-def set_student_access_window(start_at: str, end_at: str) -> dict:
+def set_student_access_window(
+    start_at: str,
+    end_at: str,
+    term_mode: str | None = None,
+    *,
+    confirm_mode_change: bool = False,
+) -> dict:
+    """입력기간을 저장한다. term_mode가 현재 모드와 다르면 모드 저장 + 스케줄만 초기화를 한 트랜잭션으로 처리한다.
+
+    term_mode를 생략하면 현재 모드를 유지한다(기존 화면 호환).
+    """
     start = _parse_local_datetime(start_at)
     end = _parse_local_datetime(end_at)
     if end <= start:
         raise ValueError("마감 시간은 시작 시간보다 뒤여야 합니다.")
+    if term_mode is not None and term_mode not in TERM_MODE_LABELS:
+        raise ValueError("근로 모드는 학기 또는 방학만 선택할 수 있습니다.")
+
+    # 모드 변경 가능 여부는 저장 "전" 상태로 판단한다. 저장할 새 기간이 바로 열리는 기간이어도 상관없다.
+    before = student_access_status()
+    current_mode = before["term_mode"]
+    mode_changed = term_mode is not None and term_mode != current_mode
+    if mode_changed and before["is_open"]:
+        raise AccessConflictError(
+            "학생 입력이 열려 있는 동안에는 근로 모드를 바꿀 수 없습니다. "
+            "먼저 '지금 학생 로그인 잠금'으로 잠근 뒤 변경해 주세요."
+        )
+
+    cleared = 0
     with SessionLocal() as session:
+        if mode_changed:
+            pending = int(session.scalar(select(func.count()).select_from(Schedule)) or 0)
+            if not confirm_mode_change:
+                raise AccessConflictError(
+                    f"{TERM_MODE_LABELS[current_mode]} → {TERM_MODE_LABELS[term_mode]}{'으로' if term_mode == 'vacation' else '로'} 바뀌면 "
+                    f"제출된 스케줄 {pending}건이 초기화됩니다. 확인 후 다시 저장해 주세요."
+                )
+            # 두 모드는 운영 칸이 달라 기존 제출을 그대로 쓸 수 없으므로 스케줄만 초기화한다(docs/spec.md 5.2).
+            cleared = _clear_schedules(session)
+            _set_setting(session, TERM_MODE_KEY, term_mode)
+            _set_setting(session, TERM_MODE_CHANGED_AT_KEY, utcnow().isoformat())
         _set_setting(session, ACCESS_START_KEY, start.isoformat())
         _set_setting(session, ACCESS_END_KEY, end.isoformat())
         _set_setting(session, ACCESS_MANUAL_LOCK_KEY, "0")
         session.commit()
-    return student_access_status()
+    return {**student_access_status(), "mode_changed": mode_changed, "cleared_schedule_count": cleared}
 
 
 def lock_student_access() -> dict:
@@ -290,7 +371,8 @@ def get_student_schedule(student_id: int) -> dict | None:
         if row is None:
             return None
         return {
-            "schedule": json.loads(row.schedule_json),
+            # 예전 21시 칸 등 그리드 밖 값은 버리고, 현재 모드의 운영 안 함 칸은 closed로 맞춰서 돌려준다.
+            "schedule": normalize_schedule(json.loads(row.schedule_json), _term_mode(session)),
             "state": row.state,
             "saved_at": row.saved_at.isoformat(),
             "submitted_at": row.submitted_at.isoformat() if row.submitted_at else None,
@@ -451,7 +533,12 @@ def update_work_type(student_id: int, work_type: str) -> None:
         session.commit()
 
 
-def _dummy_schedule(seed: int, work_type: str, global_first_counts: dict[tuple[str, int], int]) -> dict:
+def _dummy_schedule(
+    seed: int,
+    work_type: str,
+    global_first_counts: dict[tuple[str, int], int],
+    mode: str = DEFAULT_TERM_MODE,
+) -> dict:
     """실제 제출 패턴에 가까운 더미 시간표를 만든다.
 
     A형은 1순위 14~20시간, B형은 7~10시간을 만들고, 1순위가 특정 시간에 몰리지
@@ -459,8 +546,8 @@ def _dummy_schedule(seed: int, work_type: str, global_first_counts: dict[tuple[s
     가능시간 4시간 제한을 넘지 않도록 추가한다.
     """
     rng = random.Random(seed)
-    schedule = default_schedule()
-    active_slots = [(day, hour) for day in DAYS for hour in (sorted(SATURDAY_ACTIVE_HOURS) if day == "토" else HOURS)]
+    schedule = default_schedule(mode)
+    active_slots = [(day, hour) for day in DAYS for hour in active_hours(day, mode)]
 
     # 먼저 소수의 수업/절대불가능 시간을 만든다.
     shuffled = list(active_slots)
@@ -495,7 +582,7 @@ def _dummy_schedule(seed: int, work_type: str, global_first_counts: dict[tuple[s
     # 실제 근무표처럼 2시간 연속 블록을 우선 만들면서 시간대별 인원도 고르게 분산한다.
     block_candidates = []
     for day in DAYS:
-        day_active = sorted(SATURDAY_ACTIVE_HOURS) if day == "토" else list(HOURS)
+        day_active = active_hours(day, mode)
         for hour in day_active[:-1]:
             if hour + 1 not in day_active:
                 continue
@@ -584,12 +671,14 @@ def generate_dummy_students(total: int = 40) -> int:
         students = session.scalars(select(Student).where(Student.active.is_(True)).order_by(Student.student_no)).all()
         session.execute(delete(ScheduleRun))
         now = utcnow()
+        mode = _term_mode(session)
         global_first_counts: dict[tuple[str, int], int] = {}
         for index, student in enumerate(students):
             schedule_data = _dummy_schedule(
                 seed=20260808 + index * 137,
                 work_type=student.work_type or "B",
                 global_first_counts=global_first_counts,
+                mode=mode,
             )
             schedule = session.scalar(select(Schedule).where(Schedule.student_id == student.id))
             if schedule is None:
@@ -619,6 +708,7 @@ def scheduler_students() -> list[dict]:
     """자동배정에는 활성 + 최종제출 + 유형확정 학생만 전달합니다."""
     with SessionLocal() as session:
         students = session.scalars(select(Student).where(Student.active.is_(True)).order_by(Student.name)).all()
+        mode = _term_mode(session)
         result = []
         for student in students:
             schedule = session.scalar(select(Schedule).where(Schedule.student_id == student.id))
@@ -629,7 +719,7 @@ def scheduler_students() -> list[dict]:
                 "name": student.name,
                 "student_no": student.student_no,
                 "work_type": student.work_type,
-                "schedule": json.loads(schedule.schedule_json),
+                "schedule": normalize_schedule(json.loads(schedule.schedule_json), mode),
             })
         return result
 

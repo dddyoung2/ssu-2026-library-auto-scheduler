@@ -19,8 +19,34 @@ else:
 
 APP_TITLE = "도서관 근로학생 시간표 자동 생성기"
 DAYS = ["월", "화", "수", "목", "금", "토"]
-HOURS = list(range(9, 22))
-SATURDAY_ACTIVE_HOURS = set(range(9, 15))
+# 시간표 그리드는 근로 모드와 무관하게 09~21시(12칸: 9시 칸 ~ 20시 칸) × 월~토로 고정한다.
+# 모드에 따라 운영하지 않는 칸은 closed(운영 안 함)로 강제한다. (docs/spec.md 4번)
+HOURS = list(range(9, 21))
+
+# 근로 모드(학기/방학)별 운영 칸. 값은 "그 시간부터 1시간" 칸의 시작 시각 목록이다.
+TERM_MODE_SEMESTER = "semester"
+TERM_MODE_VACATION = "vacation"
+DEFAULT_TERM_MODE = TERM_MODE_SEMESTER
+TERM_MODE_LABELS = {TERM_MODE_SEMESTER: "학기", TERM_MODE_VACATION: "방학"}
+_WEEKDAYS = ["월", "화", "수", "목", "금"]
+TERM_MODE_ACTIVE_HOURS: dict[str, dict[str, list[int]]] = {
+    # 학기: 평일 09:00~21:00, 토요일 09:00~15:00
+    TERM_MODE_SEMESTER: {**{day: list(range(9, 21)) for day in _WEEKDAYS}, "토": list(range(9, 15))},
+    # 방학: 평일 10:00~20:00, 토요일 운영 안 함
+    TERM_MODE_VACATION: {**{day: list(range(10, 20)) for day in _WEEKDAYS}, "토": []},
+}
+# 한국장학재단 국가근로장학금 규정: 방학 중 주 40시간. 방학 모드에서만 저장 시 하드 검증한다.
+VACATION_MAX_WEEKLY_FIRST_CHOICE_HOURS = 40
+
+
+def normalize_term_mode(mode: str | None) -> str:
+    """저장된 적 없거나 알 수 없는 값이면 학기로 간주한다."""
+    return mode if mode in TERM_MODE_ACTIVE_HOURS else DEFAULT_TERM_MODE
+
+
+def active_hours(day: str, mode: str = DEFAULT_TERM_MODE) -> list[int]:
+    """해당 근로 모드에서 그 요일에 운영하는 칸의 시작 시각 목록."""
+    return list(TERM_MODE_ACTIVE_HOURS[normalize_term_mode(mode)].get(day, []))
 
 STATUS_UNSELECTED = "unselected"
 STATUS_FIRST = "first"
