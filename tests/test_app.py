@@ -1,7 +1,11 @@
 import io
 import os
+from pathlib import Path
 
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+# 로컬에 data/admins.csv가 있으면 아래 테스트용 ADMIN_* 환경변수보다 우선 적용되어 관리자 로그인 테스트가 깨진다.
+# 존재하지 않는 경로를 지정해 항상 환경변수 fallback 계정만 쓰도록 격리한다.
+os.environ["ADMINS_CSV_PATH"] = str(Path(__file__).resolve().parent / "__no_admins_for_tests__.csv")
 os.environ["SESSION_SECRET"] = "test-secret"
 os.environ["ADMIN_ID"] = "admin01"
 os.environ["ADMIN_PASSWORD"] = "Admin1234!"
