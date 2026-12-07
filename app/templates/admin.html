@@ -23,11 +23,23 @@
     <div class="access-window-controls">
       <label>입력 시작<input id="studentAccessStart" type="datetime-local"></label>
       <label>입력 마감<input id="studentAccessEnd" type="datetime-local"></label>
-      <button id="saveAccessWindowButton" class="btn primary" type="button">입력기간 저장</button>
-      <button id="lockStudentAccessButton" class="btn danger-outline" type="button">지금 학생 로그인 잠금</button>
-      <button id="clearAccessWindowButton" class="btn ghost" type="button">기간 설정 해제</button>
+      <div class="action-group">
+        <div class="term-mode-control">
+          <span class="term-mode-hint" id="termModeHint" hidden></span>
+          <div id="termModeSegment" class="segmented" role="radiogroup" aria-label="근로 모드">
+            {% for key, label in term_mode_labels.items() %}
+            <button type="button" role="radio" data-mode="{{ key }}" class="{% if key == term_mode %}active{% endif %}" aria-checked="{{ 'true' if key == term_mode else 'false' }}">{{ label }}</button>
+            {% endfor %}
+          </div>
+        </div>
+        <div class="action-buttons">
+          <button id="saveAccessWindowButton" class="btn primary" type="button">입력기간 저장</button>
+          <button id="lockStudentAccessButton" class="btn danger-outline" type="button">지금 학생 로그인 잠금</button>
+          <button id="clearAccessWindowButton" class="btn ghost" type="button">기간 설정 해제</button>
+        </div>
+      </div>
     </div>
-    <p id="studentAccessDescription" class="muted access-window-description">학생 접근 상태를 불러오는 중입니다.</p>
+    <p class="muted access-window-description"><span id="termModeChip" class="mode-chip {{ term_mode }}">{{ term_mode_labels[term_mode] }}</span><span id="studentAccessDescription">학생 접근 상태를 불러오는 중입니다.</span></p>
   </section>
 
   <div id="adminMetrics" class="metric-row"></div>
@@ -129,7 +141,7 @@
 
     <div class="desk-two-person-block">
       <div class="result-title no-padding">
-        <div><p class="eyebrow">데스크 2명 허용 시간</p><h3>2명으로 운영 가능한 칸을 선택하세요.</h3><p class="muted">선택하지 않은 시간은 기본 3명으로 배정합니다. 회색 칸은 운영하지 않는 시간입니다.</p></div>
+        <div><p class="eyebrow">데스크 2명 허용 시간</p><h3>2명으로 운영 가능한 칸을 선택하세요.</h3><p class="muted">선택하지 않은 시간은 기본 3명으로 배정합니다. 회색 칸은 현재 근로 모드(<span id="deskTermModeLabel">{{ term_mode_labels[term_mode] }}</span>)에서 운영하지 않는 시간입니다.</p></div>
         <button id="clearTwoPersonSlots" class="btn ghost small" type="button">선택 초기화</button>
       </div>
       <div class="table-scroll">
@@ -140,7 +152,8 @@
             <tr><th>{{ '%02d:00'|format(hour) }}~{{ '%02d:00'|format(hour+1) }}</th>
             {% for day in days %}
               <td>
-                <button type="button" class="desk-count-cell {% if day == '토' and hour >= 15 %}closed{% endif %}" data-day="{{ day }}" data-hour="{{ hour }}" {% if day == '토' and hour >= 15 %}disabled{% endif %}>{% if day == '토' and hour >= 15 %}운영 안 함{% else %}3명{% endif %}</button>
+                {% set desk_open = hour in term_mode_active_hours[term_mode][day] %}
+                <button type="button" class="desk-count-cell {% if not desk_open %}closed{% endif %}" data-day="{{ day }}" data-hour="{{ hour }}" {% if not desk_open %}disabled{% endif %}>{% if desk_open %}3명{% else %}운영 안 함{% endif %}</button>
               </td>
             {% endfor %}
             </tr>
@@ -224,8 +237,11 @@
 window.ADMIN_SCHEDULE_CONFIG = {
   days: {{ days | tojson }},
   hours: {{ hours | tojson }},
-  statusMeta: {{ status_meta | tojson }}
+  statusMeta: {{ status_meta | tojson }},
+  termMode: {{ term_mode | tojson }},
+  termModeLabels: {{ term_mode_labels | tojson }},
+  termModeActiveHours: {{ term_mode_active_hours | tojson }}
 };
 </script>
-<script src="/static/admin.js?v=47"></script>
+<script src="/static/admin.js?v=48"></script>
 {% endblock %}
