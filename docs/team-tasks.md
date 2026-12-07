@@ -43,6 +43,22 @@ Notion 데이터베이스의 "역할" 속성 값(`프론트엔드`/`백엔드`/`
 
 배포는 Render.com(FastAPI 웹서비스, 서비스명 `lissurary`) + Supabase(PostgreSQL 순수 호스팅, Auth/RLS 미사용)로 확정되었다. 상세는 `docs/architecture.md` 참고.
 
+### 3.1 2차 MVP 작업 목록 (근로 모드 학기/방학 + 관리자 초기화)
+
+> 진행 상태의 원본은 Notion "Lissurary 개선 업데이트" 페이지다. 아래는 작업 항목과 PR 단위만 정리한 목록이며, 역할 구분은 1·2번 기준(프론트엔드 = 역할 0, 백엔드 = 역할 1)을 따른다. 기능 명세는 `docs/spec.md` 4·5.2·5.8번 참고.
+
+| 순서 | 브랜치(PR 단위) | 작업 내용 | 영역 |
+|---|---|---|---|
+| 1 | `docs/term-mode-reset` | spec/architecture에 근로 모드·재단 근로시간 규정·초기화 2종 명세 반영, 이 작업 목록 추가 | 공통 |
+| 2 | `fix/health-db-ping` | `/health?db=1`로 DB `SELECT 1`까지 확인하는 헬스체크 추가(외부 핑으로 Render·Supabase 동시 유지) + 테스트 | 백엔드 |
+| 3 | (커밋 없음) | 로컬 테스트 환경 준비: 로컬 관리자 계정 CSV, 로컬 실행 방법(SQLite 기본 / loadtest DB는 `--env-file`) | 공통 |
+| 4 | `feat/term-mode-backend` | 모드별 운영 칸 정의, `system_settings`에 `term_mode` 저장, 운영 칸 판단 로직 통합(검증·배정·더미 생성·엑셀), `exports.py` 하드코딩 제거, 방학 주 40시간 검증, 입력기간 저장 API에 모드 포함 + 모드 변경 시 스케줄 초기화 연동, 테스트 | 백엔드 |
+| 5 | `feat/term-mode-ui` | 입력기간 관리 카드에 `[학기 \| 방학]` 세그먼트(버튼 줄 위 오른쪽) + 모드 변경 확인창, 상태 줄 모드 칩, 토요일 15시 하드코딩 제거, 학생 화면 모드별 안내 문구 | 프론트엔드 |
+| 6 | `feat/admin-reset-backend` | 스케줄만 초기화 / 학생+스케줄 초기화 API, 백업 내보내기, 안전장치(입력 잠금 상태·확인 문구·백업 기록·실행 기록), 테스트 | 백엔드 |
+| 7 | `feat/admin-reset-ui` | 관리자 화면 "위험 구역" 섹션(백업 → 초기화 2종) | 프론트엔드 |
+| 8 | (커밋 없음) | 통합 테스트: 로컬+SQLite → 로컬+loadtest DB → 실사용 Render+loadtest DB | 공통 |
+| 9 | 문서 PR | 실사용 전환 후 README·CHANGELOG에 2차 MVP 반영 | 공통 |
+
 ---
 
 ## 4. 역할 변경/재배정 시
