@@ -4,6 +4,9 @@
   const selectedTwoPersonSlots = new Set();
   let latestReadiness = null;
   let latestStudentAccess = null;
+  // 세그먼트에서 고른 모드. 저장 버튼을 눌러야 서버에 반영된다.
+  let currentTermMode = cfg.termMode;
+  let pendingTermMode = cfg.termMode;
   let currentScheduleStudentId = null;
   let currentScheduleRecord = null;
   let currentAdminSchedule = null;
@@ -27,8 +30,53 @@
     return `background:${item.color || "#eef1f5"};color:${item.text || "#526174"}`;
   };
 
+  const termModeLabel = mode => cfg.termModeLabels?.[mode] || mode;
+  // 한국어 조사: 방학'으로' / 학기'로'
+  const termModeWithParticle = mode => `${termModeLabel(mode)}${mode === "vacation" ? "으로" : "로"}`;
+
+  function renderTermModeSegment() {
+    document.querySelectorAll("#termModeSegment button").forEach(button => {
+      const active = button.dataset.mode === pendingTermMode;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-checked", active ? "true" : "false");
+    });
+    const hint = document.getElementById("termModeHint");
+    if (hint) {
+      const changing = pendingTermMode !== currentTermMode;
+      hint.hidden = !changing;
+      hint.textContent = changing ? `저장 시 ${termModeWithParticle(pendingTermMode)} 변경` : "";
+    }
+  }
+
+  function applyTermMode(mode) {
+    currentTermMode = mode;
+    pendingTermMode = mode;
+    renderTermModeSegment();
+    const chip = document.getElementById("termModeChip");
+    if (chip) {
+      chip.className = `mode-chip ${mode}`;
+      chip.textContent = termModeLabel(mode);
+    }
+    const deskLabel = document.getElementById("deskTermModeLabel");
+    if (deskLabel) deskLabel.textContent = termModeLabel(mode);
+    // 데스크 2인 설정 그리드의 운영 칸을 현재 모드 기준으로 다시 닫고 연다.
+    const activeHours = cfg.termModeActiveHours?.[mode] || {};
+    document.querySelectorAll(".desk-count-cell").forEach(button => {
+      const open = (activeHours[button.dataset.day] || []).includes(Number(button.dataset.hour));
+      button.classList.toggle("closed", !open);
+      button.disabled = !open;
+      if (!open) {
+        selectedTwoPersonSlots.delete(`${button.dataset.day}:${button.dataset.hour}`);
+        button.classList.remove("selected");
+        button.textContent = "운영 안 함";
+      }
+    });
+    renderTwoPersonGrid();
+  }
+
   function renderStudentAccess(access) {
     latestStudentAccess = access;
+    if (access.term_mode && access.term_mode !== currentTermMode) applyTermMode(access.term_mode);
     const badge = document.getElementById("studentAccessBadge");
     const desc = document.getElementById("studentAccessDescription");
     const start = document.getElementById("studentAccessStart");
@@ -374,12 +422,22 @@
     });
   }
 
-  document.querySelectorAll(".desk-count-cell:not(.closed)").forEach(button => button.addEventListener("click", () => {
+  // 모드가 바뀌면 운영 칸이 달라지므로 클릭 시점에 closed 여부를 확인한다.
+  document.getElementById("deskTwoPersonGrid").addEventListener("click", event => {
+    const button = event.target.closest(".desk-count-cell");
+    if (!button || button.classList.contains("closed")) return;
     const key = `${button.dataset.day}:${button.dataset.hour}`;
     if (selectedTwoPersonSlots.has(key)) selectedTwoPersonSlots.delete(key);
     else selectedTwoPersonSlots.add(key);
     renderTwoPersonGrid();
-  }));
+  });
+
+  document.getElementById("termModeSegment").addEventListener("click", event => {
+    const button = event.target.closest("button[data-mode]");
+    if (!button) return;
+    pendingTermMode = button.dataset.mode;
+    renderTermModeSegment();
+  });
   document.getElementById("clearTwoPersonSlots").addEventListener("click", () => {
     selectedTwoPersonSlots.clear();
     renderTwoPersonGrid();
@@ -390,15 +448,38 @@
     const endAt = document.getElementById("studentAccessEnd").value;
     if (!startAt || !endAt) { showToast("입력 시작과 마감 시간을 모두 선택해 주세요.", true); return; }
     const button = event.currentTarget;
+    const nextMode = pendingTermMode;
+    const modeChanging = nextMode !== currentTermMode;
     button.disabled = true;
     try {
+      if (modeChanging) {
+        // 확인창의 초기화 건수와 잠금 여부는 저장 직전 서버 상태로 판단한다.
+        const statusResponse = await fetch("/api/admin/student-access");
+        const status = await statusResponse.json();
+        if (!statusResponse.ok) throw new Error(status.detail);
+        if (status.is_open) {
+          showToast("학생 입력이 열려 있는 동안에는 근로 모드를 바꿀 수 없습니다. 먼저 '지금 학생 로그인 잠금'을 눌러 주세요.", true);
+          return;
+        }
+        const message = `${termModeLabel(currentTermMode)} → ${termModeWithParticle(nextMode)} 바뀝니다.\n`
+          + `제출된 스케줄 ${status.schedule_count ?? 0}건이 초기화됩니다(학생 명단·변경 이력은 유지).\n계속할까요?`;
+        if (!confirm(message)) return;
+      }
       const response = await fetch("/api/admin/student-access", {
-        method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify({start_at:startAt,end_at:endAt})
+        method:"PUT", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({start_at:startAt, end_at:endAt, term_mode:nextMode, confirm_mode_change:modeChanging})
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail);
       renderStudentAccess(data);
-      showToast("학생 입력기간을 저장했습니다. 시작 전·마감 후에는 학생 로그인이 자동 잠금됩니다.");
+      if (data.mode_changed) {
+        applyTermMode(data.term_mode);
+        showToast(`근로 모드를 ${termModeWithParticle(data.term_mode)} 바꾸고 스케줄 ${data.cleared_schedule_count}건을 초기화했습니다.`);
+        await loadStudents();
+        await loadRun();
+      } else {
+        showToast("학생 입력기간을 저장했습니다. 시작 전·마감 후에는 학생 로그인이 자동 잠금됩니다.");
+      }
     } catch (error) { showToast(error.message || "입력기간 저장에 실패했습니다.", true); }
     finally { button.disabled = false; }
   });

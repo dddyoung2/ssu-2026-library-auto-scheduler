@@ -37,13 +37,15 @@
     submitButton.disabled = !(agreement.checked && ["A", "B"].includes(currentWorkType));
   };
 
-  const defaultSchedule = () => Object.fromEntries(cfg.days.map(day => [day, Object.fromEntries(cfg.hours.map(hour => [String(hour), day === "토" && hour >= 15 ? "closed" : "unselected"]))]));
+  // 운영 칸은 근로 모드(학기/방학)별로 서버가 내려준다. 목록에 없는 칸은 '운영 안 함'.
+  const isActiveSlot = (day, hour) => (cfg.activeHours?.[day] || []).includes(hour);
+  const defaultSchedule = () => Object.fromEntries(cfg.days.map(day => [day, Object.fromEntries(cfg.hours.map(hour => [String(hour), isActiveSlot(day, hour) ? "unselected" : "closed"]))]));
 
   const normalize = raw => {
     const result = defaultSchedule();
     if (!raw || typeof raw !== "object") return result;
     cfg.days.forEach(day => cfg.hours.forEach(hour => {
-      if (day === "토" && hour >= 15) return;
+      if (!isActiveSlot(day, hour)) return;
       const value = raw?.[day]?.[String(hour)];
       if (meta[value] && value !== "closed") result[day][String(hour)] = value;
     }));
@@ -156,6 +158,10 @@
   const save = async state => {
     if (state === "submitted" && !["A", "B"].includes(currentWorkType)) {
       throw new Error("최종 제출 전에 근로유형 A 또는 B를 선택해 주세요.");
+    }
+    if (cfg.termMode === "vacation" && firstChoiceTotal() > cfg.vacationMaxWeekly) {
+      // 서버도 같은 기준으로 막는다(validators.validate_schedule). 화면에서 먼저 알려 준다.
+      throw new Error(`방학 중 근로는 주 ${cfg.vacationMaxWeekly}시간까지 가능합니다(한국장학재단 규정). 현재 1순위 시간이 주 ${firstChoiceTotal()}시간 선택되어 있습니다.`);
     }
     if (state === "submitted") {
       const warnings = getWeeklyHourWarnings();

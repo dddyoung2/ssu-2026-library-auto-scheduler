@@ -505,3 +505,83 @@ def test_stored_schedule_with_old_21_slot_is_read_without_it():
     record = get_student_schedule(student_id)
     assert record["schedule"]["월"]["20"] == "first"
     assert "21" not in record["schedule"]["월"]
+
+
+# ---- 2차 MVP: 근로 모드 화면 ----
+
+def desk_cell(page_text, day, hour):
+    import re
+    match = re.search(rf'<button type="button" class="desk-count-cell ?([a-z]*)" data-day="{day}" data-hour="{hour}"', page_text)
+    assert match, (day, hour)
+    return match.group(1)
+
+
+def test_admin_page_shows_term_mode_segment_chip_and_semester_desk_grid():
+    reset_db()
+    with TestClient(app) as client:
+        login_admin(client)
+        page = client.get("/admin").text
+        assert 'id="termModeSegment"' in page and 'role="radiogroup"' in page
+        assert 'data-mode="semester" class="active" aria-checked="true"' in page
+        assert 'id="termModeChip" class="mode-chip semester">학기<' in page
+        # 학기: 토 9~14시 운영, 토 15시부터 운영 안 함, 평일 9시·20시 운영
+        assert desk_cell(page, "토", 14) == ""
+        assert desk_cell(page, "토", 15) == "closed"
+        assert desk_cell(page, "월", 9) == ""
+        assert desk_cell(page, "월", 20) == ""
+        assert '"termModeActiveHours"' not in page  # JS 설정은 객체 키로 들어간다
+        assert "termModeActiveHours:" in page
+
+
+def test_admin_page_desk_grid_follows_vacation_mode():
+    reset_db()
+    with TestClient(app) as client:
+        login_admin(client)
+        switch_term_mode(client, "vacation")
+        page = client.get("/admin").text
+        assert 'data-mode="vacation" class="active" aria-checked="true"' in page
+        assert 'class="mode-chip vacation">방학<' in page
+        assert desk_cell(page, "월", 9) == "closed"
+        assert desk_cell(page, "월", 10) == ""
+        assert desk_cell(page, "월", 19) == ""
+        assert desk_cell(page, "월", 20) == "closed"
+        assert desk_cell(page, "토", 10) == "closed"
+
+
+def test_student_page_shows_semester_mode_and_21_closing_time():
+    reset_db()
+    seed_student()
+    with TestClient(app) as client:
+        client.post("/login/student", data={"name": "테스트학생", "student_no": "20260001"})
+        page = client.get("/student").text
+        assert 'class="mode-chip semester">학기<' in page
+        assert "지금은 학기 근로 기간입니다." in page
+        assert "평일 09:00~21:00, 토요일 09:00~15:00" in page
+        assert "마감 시간인 21:00" in page
+        assert "18:00~21:00" in page
+        assert "22:00" not in page
+        assert '"\\ud1a0": [9, 10, 11, 12, 13, 14]' in page  # tojson은 한글을 \u 이스케이프한다("토")
+
+
+def test_student_page_shows_vacation_rules_and_hides_saturday_rules():
+    reset_db()
+    seed_student()
+    with TestClient(app) as client:
+        login_admin(client)
+        switch_term_mode(client, "vacation")
+        # 기간 설정을 해제하면 상시 허용으로 돌아가 학생이 로그인할 수 있다. 모드는 유지된다.
+        assert client.delete("/api/admin/student-access").json()["term_mode"] == "vacation"
+        client.post("/logout")
+        client.post("/login/student", data={"name": "테스트학생", "student_no": "20260001"})
+        page = client.get("/student").text
+        assert 'class="mode-chip vacation">방학<' in page
+        assert "평일 10:00~20:00에만 운영하며 토요일은 운영하지 않습니다." in page
+        assert "주 최대 40시간" in page and "한국장학재단" in page
+        # 방학 오픈·마감 세부 규칙은 확정 전이라 운영 시간만 안내하고 담당자 안내로 넘긴다.
+        assert "운영 시간은 평일 10:00~20:00" in page
+        assert "조기 출근 여부는 담당자가 별도로 안내합니다." in page
+        assert "오픈 시간인" not in page and "마감 시간인" not in page
+        assert "시험기간에는 토요일" not in page
+        assert "특수 시간대는 평일" not in page
+        assert '"\\ud1a0": []' in page  # "토": []
+        assert 'termMode: "vacation"' in page

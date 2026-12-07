@@ -3,8 +3,12 @@
 <form method="post" action="/logout"><button class="btn ghost small" type="submit">로그아웃</button></form>
 {% endblock %}
 {% block content %}
+{% set is_vacation = term_mode == 'vacation' %}
+{% set weekday_hours = active_hours['월'] %}
+{% set open_time = '%02d:00'|format(weekday_hours[0]) %}
+{% set close_time = '%02d:00'|format(weekday_hours[-1] + 1) %}
 <section class="student-head">
-  <div><p class="eyebrow">내 근로 가능시간 입력하기</p><h1>{{ student.name }} <span class="student-no">{{ student.student_no }}</span></h1></div>
+  <div><p class="eyebrow"><span class="mode-chip {{ term_mode }}">{{ term_mode_label }}</span>내 근로 가능시간 입력하기</p><h1>{{ student.name }} <span class="student-no">{{ student.student_no }}</span></h1></div>
   <div id="saveState" class="save-state">불러오는 중</div>
 </section>
 
@@ -31,6 +35,15 @@
     <div class="rule-icon">!</div>
     <h2>작성 전 꼭 확인하세요</h2>
   </div>
+  <p class="term-mode-notice {{ term_mode }}">
+    <strong>지금은 {{ term_mode_label }} 근로 기간입니다.</strong>
+    {% if is_vacation %}
+    평일 {{ open_time }}~{{ close_time }}에만 운영하며 토요일은 운영하지 않습니다. 방학 중 1순위 근로시간은 주 최대 {{ vacation_max_weekly }}시간까지 선택할 수 있습니다(한국장학재단 규정).
+    {% else %}
+    평일 {{ open_time }}~{{ close_time }}, 토요일 {{ '%02d:00'|format(active_hours['토'][0]) }}~{{ '%02d:00'|format(active_hours['토'][-1] + 1) }}에 운영합니다.
+    {% endif %}
+    회색 칸은 운영하지 않는 시간이라 선택할 수 없습니다.
+  </p>
   <div class="quick-rule-grid">
     <div class="quick-rule"><strong>① 1시간 단위 작성</strong><span>근로시간은 1시간 단위로 선택하며 30분 단위 근로는 작성하지 않습니다.</span></div>
     <div class="quick-rule"><strong>② 최대 연속 4시간</strong><span>하루 최대 8시간, 연속 근로는 최대 4시간까지 가능합니다.</span></div>
@@ -60,21 +73,32 @@
       <div class="guide-group">
         <h3>시간대 배분 기준</h3>
         <ul>
+          {% if is_vacation %}
+          <li>오전·오후 시간이 한쪽에 지나치게 몰리지 않도록 배정합니다.</li>
+          <li>방학 중 특수 시간대 기준은 담당자가 별도로 안내합니다.</li>
+          {% else %}
           <li>오전·오후·평일 야간·토요일 시간이 한쪽에 지나치게 몰리지 않도록 배정합니다.</li>
-          <li>특수 시간대는 평일 09:00~10:00, 평일 야간 18:00~22:00, 토요일 09:00~15:00입니다.</li>
+          <li>특수 시간대는 평일 09:00~10:00, 평일 야간 18:00~21:00, 토요일 09:00~15:00입니다.</li>
           <li>A형은 특수 시간대 주 8시간, B형은 주 4시간 이상 근무를 기본 기준으로 합니다.</li>
           <li>토요일이나 야간 신청자가 많으면 담당자가 추후 조정할 수 있습니다.</li>
+          {% endif %}
           <li>특정 요일이나 시간대에 희망자가 없는 경우 담당자가 조정하거나 당번제로 운영할 수 있습니다.</li>
         </ul>
       </div>
 
       <div class="guide-group">
-        <h3>오픈·마감 및 토요일</h3>
+        <h3>{% if is_vacation %}오픈·마감{% else %}오픈·마감 및 토요일{% endif %}</h3>
         <ul>
-          <li>오전 시간대에 근무하는 경우 오픈 시간인 09:00 근무가 포함되어야 합니다.</li>
-          <li>평일 야간에 근무하는 경우 마감 시간인 22:00까지의 근무가 포함되어야 합니다.</li>
-          <li>09:00 오픈 데스크 근무자는 업무용 PC 세팅 및 세미나실 예약 관리 등의 업무로 10분 조기 출근·10분 조기 퇴근하는 것을 기본으로 합니다.</li>
+          {% if is_vacation %}
+          {# 방학 중 오픈·마감 근무 규칙은 확정 전이라 운영 시간만 안내하고 세부 기준은 담당자 안내로 넘긴다. #}
+          <li>방학 중 도서관 근로 운영 시간은 평일 {{ open_time }}~{{ close_time }}입니다.</li>
+          <li>방학 중 오픈·마감 근무 포함 기준과 오픈 데스크 조기 출근 여부는 담당자가 별도로 안내합니다.</li>
+          {% else %}
+          <li>오전 시간대에 근무하는 경우 오픈 시간인 {{ open_time }} 근무가 포함되어야 합니다.</li>
+          <li>평일 야간에 근무하는 경우 마감 시간인 {{ close_time }}까지의 근무가 포함되어야 합니다.</li>
+          <li>{{ open_time }} 오픈 데스크 근무자는 업무용 PC 세팅 및 세미나실 예약 관리 등의 업무로 10분 조기 출근·10분 조기 퇴근하는 것을 기본으로 합니다.</li>
           <li>시험기간에는 토요일 근로시간이 17:00까지 연장될 수 있습니다.</li>
+          {% endif %}
         </ul>
       </div>
 
@@ -159,8 +183,11 @@ window.SCHEDULE_CONFIG = {
   maxConsecutive: {{ max_consecutive }},
   studentNo: {{ student.student_no | tojson }},
   workType: {{ student.work_type | tojson }},
-  workTypeLimits: {{ work_type_limits | tojson }}
+  workTypeLimits: {{ work_type_limits | tojson }},
+  termMode: {{ term_mode | tojson }},
+  activeHours: {{ active_hours | tojson }},
+  vacationMaxWeekly: {{ vacation_max_weekly }}
 };
 </script>
-<script src="/static/schedule.js?v=47"></script>
+<script src="/static/schedule.js?v=48"></script>
 {% endblock %}

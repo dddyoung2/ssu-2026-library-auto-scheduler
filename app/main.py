@@ -24,7 +24,11 @@ from app.config import (
     STATIC_DIR,
     STATUS_META,
     TEMPLATES_DIR,
+    TERM_MODE_ACTIVE_HOURS,
+    TERM_MODE_LABELS,
+    VACATION_MAX_WEEKLY_FIRST_CHOICE_HOURS,
     WORK_TYPE_LIMITS,
+    active_hours,
 )
 from app.admin_auth import admin_id_is_active, load_admin_credentials
 from app.database import (
@@ -234,6 +238,7 @@ def student_page(request: Request):
     if student is None or not student.active:
         request.session.clear()
         return RedirectResponse("/", status_code=303)
+    mode = get_term_mode()
     return templates.TemplateResponse(
         request,
         "student.html",
@@ -242,6 +247,11 @@ def student_page(request: Request):
             "student": student,
             "days": DAYS,
             "hours": HOURS,
+            # 근로 모드별 운영 칸: 화면은 이 목록에 없는 칸을 '운영 안 함'으로 닫는다.
+            "term_mode": mode,
+            "term_mode_label": TERM_MODE_LABELS[mode],
+            "active_hours": {day: active_hours(day, mode) for day in DAYS},
+            "vacation_max_weekly": VACATION_MAX_WEEKLY_FIRST_CHOICE_HOURS,
             "status_meta": STATUS_META,
             "max_consecutive": MAX_CONSECUTIVE_AVAILABLE,
             "work_type_limits": WORK_TYPE_LIMITS,
@@ -305,6 +315,10 @@ def admin_page(request: Request):
             "title": APP_TITLE,
             "days": DAYS,
             "hours": HOURS,
+            "term_mode": get_term_mode(),
+            "term_mode_labels": TERM_MODE_LABELS,
+            # 데스크 2인 설정 그리드가 모드 변경 직후에도 운영 칸을 다시 그릴 수 있도록 두 모드 모두 넘긴다.
+            "term_mode_active_hours": TERM_MODE_ACTIVE_HOURS,
             "admin_id": request.session.get("admin_id", "관리자"),
             "status_meta": STATUS_META,
         },
