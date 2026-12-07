@@ -272,3 +272,36 @@ def test_admin_schedule_popup_and_access_controls_exist_in_admin_page():
         assert "studentScheduleModal" in page.text
         assert "관리자 수정 저장" in page.text
         assert "시간표</th>" in page.text
+
+
+def test_health_without_db_does_not_touch_database(monkeypatch):
+    def fail_if_called():
+        raise AssertionError("기본 /health는 DB를 조회하면 안 됩니다")
+
+    monkeypatch.setattr("app.main.ping_database", fail_if_called)
+    with TestClient(app) as client:
+        response = client.get("/health")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+        assert client.head("/health").status_code == 200
+
+
+def test_health_db_ping_runs_select_on_database():
+    reset_db()
+    with TestClient(app) as client:
+        response = client.get("/health?db=1")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok", "db": "ok"}
+        assert client.head("/health?db=1").status_code == 200
+
+
+def test_health_db_ping_returns_503_without_leaking_error(monkeypatch):
+    def broken_ping():
+        raise RuntimeError("connection refused: postgresql://user:secret@db.example:5432")
+
+    monkeypatch.setattr("app.main.ping_database", broken_ping)
+    with TestClient(app) as client:
+        response = client.get("/health?db=1")
+        assert response.status_code == 503
+        assert response.json() == {"status": "error", "db": "error"}
+        assert "secret" not in response.text
