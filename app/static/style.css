@@ -164,6 +164,7 @@
 .guide-group{padding:16px 17px;border:1px solid var(--line);border-radius:13px;background:#fcfdff}
 .guide-group h3{font-size:15px;margin:0 0 9px;color:#34445c}
 .guide-group ul{margin:0;padding-left:18px;color:var(--muted);line-height:1.65;font-size:14px}
+.guide-group.wide{grid-column:1 / -1;order:1;padding-top:13px;padding-bottom:13px}
 .guide-example{margin-top:14px;padding:13px 15px;border-radius:12px;background:#fff8e2;border:1px solid #efd48a;color:#765500;line-height:1.55}
 
 .use-guide{margin-bottom:18px}

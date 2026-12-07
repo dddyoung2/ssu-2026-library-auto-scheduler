@@ -579,6 +579,7 @@ def test_student_page_shows_vacation_rules_and_hides_saturday_rules():
         assert "주 최대 40시간" in page and "한국장학재단" in page
         # 방학: 오픈·마감 시각만 안내하고, 조기 출근·시간대 배분 기준·토요일 문구는 표시하지 않는다.
         assert "방학 중 오픈 시간은 10:00, 마감 시간은 20:00입니다." in page
+        assert '<div class="guide-group wide">' in page  # 오픈·마감은 맨 아래 가로 전체 폭 박스
         assert "조기 출근" not in page
         assert "시간대 배분 기준" not in page and "특수 시간대" not in page
         assert "시험기간에는 토요일" not in page

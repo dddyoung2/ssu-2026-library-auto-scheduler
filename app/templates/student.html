@@ -84,7 +84,8 @@
       </div>
       {% endif %}
 
-      <div class="guide-group">
+      {# 방학에는 오픈·마감이 한 줄뿐이라 맨 아래 가로 전체 폭 박스로 보낸다(.guide-group.wide). #}
+      <div class="guide-group{% if is_vacation %} wide{% endif %}">
         <h3>{% if is_vacation %}오픈·마감{% else %}오픈·마감 및 토요일{% endif %}</h3>
         <ul>
           {% if is_vacation %}
