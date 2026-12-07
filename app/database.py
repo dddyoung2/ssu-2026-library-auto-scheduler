@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, create_engine, delete, select
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, create_engine, delete, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -204,6 +204,13 @@ def clear_student_access_window() -> dict:
         _set_setting(session, ACCESS_MANUAL_LOCK_KEY, "0")
         session.commit()
     return student_access_status()
+
+
+def ping_database() -> None:
+    # 외부 핑(/health?db=1)이 DB까지 실제로 쿼리하게 해서 Supabase Free 프로젝트의 장기 미사용 일시정지를 막습니다.
+    # 연결이나 쿼리가 실패하면 예외를 그대로 올려 호출한 쪽에서 503으로 바꿉니다.
+    with engine.connect() as connection:
+        connection.execute(text("SELECT 1"))
 
 
 def init_database() -> None:

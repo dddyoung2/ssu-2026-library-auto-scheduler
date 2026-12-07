@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import secrets
 from contextlib import asynccontextmanager
 from typing import Literal
@@ -36,6 +37,7 @@ from app.database import (
     get_student_schedule,
     init_database,
     latest_schedule_run,
+    ping_database,
     save_schedule_run,
     save_student_schedule,
     schedule_generation_readiness,
@@ -51,6 +53,8 @@ from app.database import (
 from app.demo_scheduler import build_demo_schedules, build_desk_from_full, build_full_demo
 from app.exports import build_demo_workbook
 from app.validators import default_schedule, validate_schedule, weekly_first_choice_warnings
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -140,9 +144,20 @@ def authenticate_admin(user_id: str, password: str) -> str | None:
     return None
 
 
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+@app.api_route("/health", methods=["GET", "HEAD"])
+def health(db: bool = False):
+    # /health: Render 헬스체크용. DB를 건드리지 않아 DB 장애로 웹 서버가 재시작되지 않습니다.
+    # /health?db=1: 외부 핑용. DB에 SELECT 1까지 보내 Render 웹 서비스와 Supabase를 함께 깨어 있게 합니다.
+    # HEAD도 받는 이유: 일부 업타임 모니터는 기본으로 HEAD 요청을 보냅니다.
+    if not db:
+        return {"status": "ok"}
+    try:
+        ping_database()
+    except Exception:
+        logger.exception("Health check DB ping failed")
+        # 오류 상세(접속 주소 등)는 응답에 싣지 않고 로그에만 남깁니다.
+        return JSONResponse({"status": "error", "db": "error"}, status_code=503)
+    return {"status": "ok", "db": "ok"}
 
 
 @app.get("/", response_class=HTMLResponse)
