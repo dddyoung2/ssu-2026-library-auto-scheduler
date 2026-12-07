@@ -577,11 +577,10 @@ def test_student_page_shows_vacation_rules_and_hides_saturday_rules():
         assert 'class="mode-chip vacation">방학<' in page
         assert "평일 10:00~20:00에만 운영하며 토요일은 운영하지 않습니다." in page
         assert "주 최대 40시간" in page and "한국장학재단" in page
-        # 방학 오픈·마감 세부 규칙은 확정 전이라 운영 시간만 안내하고 담당자 안내로 넘긴다.
-        assert "운영 시간은 평일 10:00~20:00" in page
-        assert "조기 출근 여부는 담당자가 별도로 안내합니다." in page
-        assert "오픈 시간인" not in page and "마감 시간인" not in page
+        # 방학: 오픈·마감 시각만 안내하고, 조기 출근·시간대 배분 기준·토요일 문구는 표시하지 않는다.
+        assert "방학 중 오픈 시간은 10:00, 마감 시간은 20:00입니다." in page
+        assert "조기 출근" not in page
+        assert "시간대 배분 기준" not in page and "특수 시간대" not in page
         assert "시험기간에는 토요일" not in page
-        assert "특수 시간대는 평일" not in page
         assert '"\\ud1a0": []' in page  # "토": []
         assert 'termMode: "vacation"' in page
