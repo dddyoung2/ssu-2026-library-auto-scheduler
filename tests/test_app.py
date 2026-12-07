@@ -558,6 +558,8 @@ def test_student_page_shows_semester_mode_and_21_closing_time():
         assert "지금은 학기 근로 기간입니다." in page
         assert "평일 09:00~21:00, 토요일 09:00~15:00" in page
         assert "마감 시간인 21:00" in page
+        assert "학기 중 오픈 시간은 09:00, 마감 시간은 21:00입니다." in page
+        assert '<div class="guide-group wide">' in page  # 오픈·마감은 맨 아래 가로 전체 폭 박스
         assert "18:00~21:00" in page
         assert "22:00" not in page
         assert '"\\ud1a0": [9, 10, 11, 12, 13, 14]' in page  # tojson은 한글을 \u 이스케이프한다("토")

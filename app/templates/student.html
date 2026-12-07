@@ -84,20 +84,17 @@
       </div>
       {% endif %}
 
-      {# 방학에는 오픈·마감이 한 줄뿐이라 맨 아래 가로 전체 폭 박스로 보낸다(.guide-group.wide). #}
-      <div class="guide-group{% if is_vacation %} wide{% endif %}">
-        <h3>{% if is_vacation %}오픈·마감{% else %}오픈·마감 및 토요일{% endif %}</h3>
+      {% if not is_vacation %}
+      <div class="guide-group">
+        <h3>오픈·마감 및 토요일</h3>
         <ul>
-          {% if is_vacation %}
-          <li>방학 중 오픈 시간은 {{ open_time }}, 마감 시간은 {{ close_time }}입니다.</li>
-          {% else %}
           <li>오전 시간대에 근무하는 경우 오픈 시간인 {{ open_time }} 근무가 포함되어야 합니다.</li>
           <li>평일 야간에 근무하는 경우 마감 시간인 {{ close_time }}까지의 근무가 포함되어야 합니다.</li>
           <li>{{ open_time }} 오픈 데스크 근무자는 업무용 PC 세팅 및 세미나실 예약 관리 등의 업무로 10분 조기 출근·10분 조기 퇴근하는 것을 기본으로 합니다.</li>
           <li>시험기간에는 토요일 근로시간이 17:00까지 연장될 수 있습니다.</li>
-          {% endif %}
         </ul>
       </div>
+      {% endif %}
 
       <div class="guide-group">
         <h3>최종 배정 및 근태관리</h3>
@@ -105,6 +102,14 @@
           <li>학생별 전체 근로시간표가 확정된 뒤 데스크 또는 배가 업무가 별도로 배정됩니다.</li>
           <li>근로 출퇴근 시 한국장학재단 출근부와 별도로 근태관리 프로그램을 반드시 작성해야 합니다.</li>
           <li>근태관리 프로그램을 작성하지 않으면 장학재단 출근부에 입력했더라도 근로시간으로 인정되지 않을 수 있습니다.</li>
+        </ul>
+      </div>
+
+      {# 오픈·마감 시각은 한 줄이라 학기·방학 모두 맨 아래 가로 전체 폭 박스로 둔다(.guide-group.wide). #}
+      <div class="guide-group wide">
+        <h3>오픈·마감</h3>
+        <ul>
+          <li>{{ term_mode_label }} 중 오픈 시간은 {{ open_time }}, 마감 시간은 {{ close_time }}입니다.</li>
         </ul>
       </div>
     </div>
