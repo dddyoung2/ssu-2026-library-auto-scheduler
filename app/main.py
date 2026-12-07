@@ -28,6 +28,7 @@ from app.config import (
 )
 from app.admin_auth import admin_id_is_active, load_admin_credentials
 from app.database import (
+    AccessConflictError,
     active_student_count,
     admin_students,
     authenticate_student,
@@ -35,11 +36,13 @@ from app.database import (
     generate_dummy_students,
     get_student,
     get_student_schedule,
+    get_term_mode,
     init_database,
     latest_schedule_run,
     ping_database,
     save_schedule_run,
     save_student_schedule,
+    schedule_count,
     schedule_generation_readiness,
     student_access_status,
     set_student_access_window,
@@ -112,6 +115,9 @@ class DeskScheduleSettings(BaseModel):
 class StudentAccessWindowPayload(BaseModel):
     start_at: str
     end_at: str
+    # 생략하면 현재 근로 모드 유지. 바꾸려면 confirm_mode_change=true가 필요하다(스케줄만 초기화가 함께 실행됨).
+    term_mode: Literal["semester", "vacation"] | None = None
+    confirm_mode_change: bool = False
 
 
 class AdminSchedulePayload(BaseModel):
@@ -250,10 +256,11 @@ def api_get_schedule(request: Request):
     if student is None or not student.active:
         request.session.clear()
         raise HTTPException(status_code=401, detail="현재 활성화된 근로학생 계정이 아닙니다.")
+    mode = get_term_mode()
     record = get_student_schedule(student_id)
     if record is None:
-        record = {"schedule": default_schedule(), "state": "not_started", "saved_at": None, "submitted_at": None}
-    return {**record, "work_type": student.work_type}
+        record = {"schedule": default_schedule(mode), "state": "not_started", "saved_at": None, "submitted_at": None}
+    return {**record, "work_type": student.work_type, "term_mode": mode}
 
 
 @app.put("/api/me/work-type")
@@ -280,7 +287,7 @@ def api_save_schedule(request: Request, payload: SchedulePayload):
     if payload.state == "submitted" and student.work_type not in {"A", "B"}:
         raise HTTPException(status_code=422, detail="최종 제출 전에 근로유형 A 또는 B를 선택해 주세요.")
     try:
-        schedule = validate_schedule(payload.schedule)
+        schedule = validate_schedule(payload.schedule, get_term_mode())
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     warnings = weekly_first_choice_warnings(schedule, student.work_type) if payload.state == "submitted" else []
@@ -315,14 +322,22 @@ def api_admin_students(request: Request):
 @app.get("/api/admin/student-access")
 def api_admin_student_access(request: Request):
     require_admin(request)
-    return student_access_status()
+    # schedule_count: 근로 모드를 바꾸면 초기화될 스케줄 수(확인창 문구용)
+    return {**student_access_status(), "schedule_count": schedule_count()}
 
 
 @app.put("/api/admin/student-access")
 def api_admin_set_student_access(request: Request, payload: StudentAccessWindowPayload):
     require_admin(request)
     try:
-        return set_student_access_window(payload.start_at, payload.end_at)
+        return set_student_access_window(
+            payload.start_at,
+            payload.end_at,
+            payload.term_mode,
+            confirm_mode_change=payload.confirm_mode_change,
+        )
+    except AccessConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -347,7 +362,7 @@ def api_admin_get_student_schedule(request: Request, student_id: int):
         raise HTTPException(status_code=404, detail="학생을 찾을 수 없습니다.")
     record = get_student_schedule(student_id)
     if record is None:
-        record = {"schedule": default_schedule(), "state": "not_started", "saved_at": None, "submitted_at": None}
+        record = {"schedule": default_schedule(get_term_mode()), "state": "not_started", "saved_at": None, "submitted_at": None}
     return {
         **record,
         "student": {
@@ -371,7 +386,7 @@ def api_admin_update_student_schedule(request: Request, student_id: int, payload
     if student is None:
         raise HTTPException(status_code=404, detail="학생을 찾을 수 없습니다.")
     try:
-        schedule = validate_schedule(payload.schedule)
+        schedule = validate_schedule(payload.schedule, get_term_mode())
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     state = payload.state if payload.state in {"draft", "submitted"} else "draft"
@@ -482,7 +497,7 @@ def api_generate_full_schedule(request: Request, payload: FullScheduleSettings):
     if len(students) < payload.min_staff:
         raise HTTPException(status_code=422, detail="설정한 최소 인원보다 학생 수가 적습니다.")
     try:
-        result = build_full_demo(students, min_staff=payload.min_staff)
+        result = build_full_demo(students, min_staff=payload.min_staff, mode=get_term_mode())
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ok": True, "run": save_schedule_run(result)}
@@ -517,7 +532,7 @@ def api_generate_demo_schedules(request: Request):
     if len(students) < 5:
         raise HTTPException(status_code=422, detail="먼저 더미데이터를 생성해 주세요.")
     try:
-        result = build_demo_schedules(students)
+        result = build_demo_schedules(students, mode=get_term_mode())
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ok": True, "run": save_schedule_run(result)}

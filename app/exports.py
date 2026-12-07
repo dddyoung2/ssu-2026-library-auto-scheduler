@@ -6,8 +6,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from app.config import DAYS
-from app.demo_scheduler import active_hours
+from app.config import DAYS, HOURS, TERM_MODE_LABELS, active_hours, normalize_term_mode
 
 HEADER_GREEN = "A9D18E"
 TIME_GREEN = "E2EFD8"
@@ -16,7 +15,9 @@ GRID_COLOR = "525B66"
 CLOSED_FILL = "D9DEE6"
 
 
-def _write_schedule_sheet(workbook: Workbook, sheet_name: str, title: str, schedule: dict, *, desk: bool = False) -> None:
+def _write_schedule_sheet(
+    workbook: Workbook, sheet_name: str, title: str, schedule: dict, *, mode: str, desk: bool = False
+) -> None:
     ws = workbook.create_sheet(sheet_name)
     ws.sheet_view.showGridLines = False
 
@@ -40,7 +41,8 @@ def _write_schedule_sheet(workbook: Workbook, sheet_name: str, title: str, sched
 
     thin = Side(style="thin", color=GRID_COLOR)
     medium = Side(style="medium", color=GRID_COLOR)
-    all_hours = list(range(9, 22))
+    # 그리드는 화면과 같은 09~21시(12칸) × 월~토로 고정하고, 근로 모드에서 운영하지 않는 칸은 "운영 안 함"으로 표시한다.
+    all_hours = list(HOURS)
     for row_index, hour in enumerate(all_hours, start=5):
         time_cell = ws.cell(row=row_index, column=1, value=f"{hour}:00")
         time_cell.fill = PatternFill("solid", fgColor=TIME_GREEN)
@@ -48,8 +50,8 @@ def _write_schedule_sheet(workbook: Workbook, sheet_name: str, title: str, sched
         time_cell.alignment = Alignment(horizontal="center", vertical="center")
         for day_index, day in enumerate(DAYS, start=2):
             cell = ws.cell(row=row_index, column=day_index)
-            if hour not in active_hours(day):
-                cell.value = ""
+            if hour not in active_hours(day, mode):
+                cell.value = "운영 안 함"
                 cell.fill = PatternFill("solid", fgColor=CLOSED_FILL)
             else:
                 people = schedule.get(day, {}).get(str(hour), []) if schedule else []
@@ -99,8 +101,10 @@ def _write_schedule_sheet(workbook: Workbook, sheet_name: str, title: str, sched
 def build_demo_workbook(run: dict) -> bytes:
     workbook = Workbook()
     workbook.remove(workbook.active)
-    _write_schedule_sheet(workbook, "전체시간표", "근로학생 전체 시간표", run.get("full_schedule") or {}, desk=False)
-    _write_schedule_sheet(workbook, "데스크시간표", "안내데스크 시간표", run.get("desk_schedule") or {}, desk=True)
+    # 모드 정보가 없는 예전 결과는 학기로 간주한다.
+    mode = normalize_term_mode(run.get("summary", {}).get("term_mode"))
+    _write_schedule_sheet(workbook, "전체시간표", "근로학생 전체 시간표", run.get("full_schedule") or {}, mode=mode, desk=False)
+    _write_schedule_sheet(workbook, "데스크시간표", "안내데스크 시간표", run.get("desk_schedule") or {}, mode=mode, desk=True)
 
     ws = workbook.create_sheet("학생별요약")
     ws.append(["이름", "학번", "근로유형", "1순위 목표시간", "전체 배정시간", "데스크 배정시간"])
@@ -125,6 +129,7 @@ def build_demo_workbook(run: dict) -> bytes:
     summary = run.get("summary", {})
     info.append(["항목", "값"])
     rows = [
+        ("근로 모드", TERM_MODE_LABELS[mode]),
         ("학생 수", summary.get("student_count", "")),
         ("전체 최소 인원 설정", summary.get("full_min_staff_setting", summary.get("full_settings", {}).get("min_staff", ""))),
         ("전체시간표 실제 최소 인원", summary.get("full_min_staff", "")),

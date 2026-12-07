@@ -2,44 +2,43 @@ from __future__ import annotations
 
 from app.config import (
     DAYS,
+    DEFAULT_TERM_MODE,
     EDITABLE_STATUSES,
     HOURS,
     MAX_CONSECUTIVE_AVAILABLE,
     MAX_DAILY_FIRST_CHOICE_HOURS,
-    SATURDAY_ACTIVE_HOURS,
     STATUS_CLOSED,
     STATUS_FIRST,
     STATUS_UNSELECTED,
+    TERM_MODE_VACATION,
+    VACATION_MAX_WEEKLY_FIRST_CHOICE_HOURS,
     WORK_AVAILABLE_STATUSES,
+    active_hours,
 )
 
 
-def default_schedule() -> dict[str, dict[str, str]]:
+def default_schedule(mode: str = DEFAULT_TERM_MODE) -> dict[str, dict[str, str]]:
     return {
         day: {
-            str(hour): (
-                STATUS_CLOSED
-                if day == "토" and hour not in SATURDAY_ACTIVE_HOURS
-                else STATUS_UNSELECTED
-            )
+            str(hour): STATUS_UNSELECTED if hour in active_hours(day, mode) else STATUS_CLOSED
             for hour in HOURS
         }
         for day in DAYS
     }
 
 
-def normalize_schedule(payload: object) -> dict[str, dict[str, str]]:
-    default = default_schedule()
+def normalize_schedule(payload: object, mode: str = DEFAULT_TERM_MODE) -> dict[str, dict[str, str]]:
+    """그리드(HOURS) 밖의 칸(예: 예전 21시 칸)은 버리고, 근로 모드에서 운영하지 않는 칸은 closed로 강제한다."""
+    result = default_schedule(mode)
     if not isinstance(payload, dict):
-        return default
-    result = default_schedule()
+        return result
     for day in DAYS:
         day_data = payload.get(day, {})
         if not isinstance(day_data, dict):
             continue
+        open_hours = set(active_hours(day, mode))
         for hour in HOURS:
-            if day == "토" and hour not in SATURDAY_ACTIVE_HOURS:
-                result[day][str(hour)] = STATUS_CLOSED
+            if hour not in open_hours:
                 continue
             value = day_data.get(str(hour), STATUS_UNSELECTED)
             result[day][str(hour)] = value if value in EDITABLE_STATUSES else STATUS_UNSELECTED
@@ -62,8 +61,8 @@ def daily_first_choice_hours(schedule: dict[str, dict[str, str]], day: str) -> i
     return sum(1 for hour in HOURS if schedule[day][str(hour)] == STATUS_FIRST)
 
 
-def validate_schedule(payload: object) -> dict[str, dict[str, str]]:
-    schedule = normalize_schedule(payload)
+def validate_schedule(payload: object, mode: str = DEFAULT_TERM_MODE) -> dict[str, dict[str, str]]:
+    schedule = normalize_schedule(payload, mode)
     consecutive_violations = []
     daily_hour_violations = []
     for day in DAYS:
@@ -80,6 +79,14 @@ def validate_schedule(payload: object) -> dict[str, dict[str, str]]:
             f"하루 1순위 근로 가능 시간은 최대 {MAX_DAILY_FIRST_CHOICE_HOURS}시간까지 선택할 수 있습니다. "
             + " ".join(daily_hour_violations)
         )
+    if mode == TERM_MODE_VACATION:
+        # 1순위 시간 수가 곧 주간 배정 시간이고 스왑 후에도 유지되므로(6.1), 저장 시점 검증만으로 배정 결과의 주 40시간이 보장된다.
+        weekly_first = first_choice_total(schedule)
+        if weekly_first > VACATION_MAX_WEEKLY_FIRST_CHOICE_HOURS:
+            raise ValueError(
+                f"방학 중 근로는 주 {VACATION_MAX_WEEKLY_FIRST_CHOICE_HOURS}시간까지 가능합니다(한국장학재단 규정). "
+                f"현재 1순위 시간이 주 {weekly_first}시간 선택되어 있습니다."
+            )
     return schedule
 
 

@@ -4,7 +4,7 @@ import random
 from collections import defaultdict
 from dataclasses import dataclass
 
-from app.config import DAYS, HOURS, SATURDAY_ACTIVE_HOURS
+from app.config import DAYS, DEFAULT_TERM_MODE, active_hours, normalize_term_mode
 
 WORKABLE_FALLBACK = {"second", "third"}
 FALLBACK_SCORE = {"second": 100, "third": 60}
@@ -20,14 +20,8 @@ class Slot:
         return f"{self.day}:{self.hour}"
 
 
-def active_hours(day: str) -> list[int]:
-    if day == "토":
-        return sorted(SATURDAY_ACTIVE_HOURS)
-    return list(HOURS)
-
-
-def all_slots() -> list[Slot]:
-    return [Slot(day, hour) for day in DAYS for hour in active_hours(day)]
+def all_slots(mode: str = DEFAULT_TERM_MODE) -> list[Slot]:
+    return [Slot(day, hour) for day in DAYS for hour in active_hours(day, mode)]
 
 
 def _max_consecutive(hours: set[int]) -> int:
@@ -43,16 +37,18 @@ def _max_consecutive(hours: set[int]) -> int:
     return maximum
 
 
-def _first_slots(student: dict) -> list[Slot]:
+def _first_slots(student: dict, mode: str = DEFAULT_TERM_MODE) -> list[Slot]:
     return [
         Slot(day, hour)
         for day in DAYS
-        for hour in active_hours(day)
+        for hour in active_hours(day, mode)
         if student["schedule"][day][str(hour)] == "first"
     ]
 
 
-def generate_full_schedule(students: list[dict], min_staff: int = 5) -> tuple[dict, list[str]]:
+def generate_full_schedule(
+    students: list[dict], min_staff: int = 5, *, mode: str = DEFAULT_TERM_MODE
+) -> tuple[dict, list[str]]:
     """1순위 시간을 학생별 총 근로시간 목표로 고정한 전체 근로표를 만든다.
 
     1) 모든 1순위 시간을 먼저 배정한다.
@@ -76,7 +72,7 @@ def generate_full_schedule(students: list[dict], min_staff: int = 5) -> tuple[di
     # 모든 1순위를 그대로 시작점으로 사용한다.
     for student in students:
         sid = student["id"]
-        firsts = set(_first_slots(student))
+        firsts = set(_first_slots(student, mode))
         original_first[sid] = set(firsts)
         assigned_slots[sid] = set(firsts)
         for slot in firsts:
@@ -103,7 +99,7 @@ def generate_full_schedule(students: list[dict], min_staff: int = 5) -> tuple[di
         deficits = [
             Slot(day, hour)
             for day in DAYS
-            for hour in active_hours(day)
+            for hour in active_hours(day, mode)
             if len(slot_students[(day, hour)]) < min_staff
         ]
         if not deficits:
@@ -185,7 +181,7 @@ def generate_full_schedule(students: list[dict], min_staff: int = 5) -> tuple[di
                 }
                 for sid in sorted(slot_students[(day, hour)], key=lambda value: lookup[value]["name"])
             ]
-            for hour in active_hours(day)
+            for hour in active_hours(day, mode)
         }
         for day in DAYS
     }
@@ -195,7 +191,7 @@ def generate_full_schedule(students: list[dict], min_staff: int = 5) -> tuple[di
     shortages = [
         {"day": day, "hour": hour, "count": len(slot_students[(day, hour)]), "required": min_staff}
         for day in DAYS
-        for hour in active_hours(day)
+        for hour in active_hours(day, mode)
         if len(slot_students[(day, hour)]) < min_staff
     ]
     if shortages:
@@ -211,7 +207,7 @@ def generate_full_schedule(students: list[dict], min_staff: int = 5) -> tuple[di
     }, list(dict.fromkeys(warnings))
 
 
-def _parse_two_person_slots(values: list[str] | set[str]) -> set[tuple[str, int]]:
+def _parse_two_person_slots(values: list[str] | set[str], mode: str = DEFAULT_TERM_MODE) -> set[tuple[str, int]]:
     result: set[tuple[str, int]] = set()
     for value in values:
         try:
@@ -219,7 +215,7 @@ def _parse_two_person_slots(values: list[str] | set[str]) -> set[tuple[str, int]
             hour = int(hour_text)
         except (ValueError, TypeError):
             continue
-        if day in DAYS and hour in active_hours(day):
+        if day in DAYS and hour in active_hours(day, mode):
             result.add((day, hour))
     return result
 
@@ -233,6 +229,7 @@ def _generate_desk_once(
     daily_max: int,
     two_person_slots: list[str] | set[str],
     seed: int = 20260808,
+    mode: str = DEFAULT_TERM_MODE,
 ) -> tuple[dict, list[str]]:
     if weekly_max_a < 1 or weekly_max_b < 1:
         raise ValueError("A형/B형 주간 최대 데스크 시간을 각각 1시간 이상 입력해 주세요.")
@@ -241,14 +238,14 @@ def _generate_desk_once(
 
     rng = random.Random(seed)
     lookup = {student["id"]: student for student in students}
-    allowed_two = _parse_two_person_slots(two_person_slots)
+    allowed_two = _parse_two_person_slots(two_person_slots, mode)
     working = {
         (day, hour): {item["id"] for item in full_schedule.get(day, {}).get(str(hour), [])}
-        for day in DAYS for hour in active_hours(day)
+        for day in DAYS for hour in active_hours(day, mode)
     }
     required = {
         (day, hour): (2 if (day, hour) in allowed_two else 3)
-        for day in DAYS for hour in active_hours(day)
+        for day in DAYS for hour in active_hours(day, mode)
     }
     desk: dict[tuple[str, int], set[int]] = defaultdict(set)
     weekly = defaultdict(int)
@@ -284,7 +281,7 @@ def _generate_desk_once(
 
     # 요일별로 2시간 블록을 먼저 채운다.
     for day in DAYS:
-        hours = active_hours(day)
+        hours = active_hours(day, mode)
         pair_starts = list(range(0, len(hours) - 1, 2))
         for idx in pair_starts:
             h1, h2 = hours[idx], hours[idx + 1]
@@ -353,7 +350,7 @@ def _generate_desk_once(
                 }
                 for sid in sorted(desk[(day, hour)], key=lambda value: lookup[value]["name"])
             ]
-            for hour in active_hours(day)
+            for hour in active_hours(day, mode)
         }
         for day in DAYS
     }
@@ -388,7 +385,7 @@ def _generate_desk_once(
 
     shortages = [
         {"day": day, "hour": hour, "assigned": len(desk[(day, hour)]), "required": required[(day, hour)]}
-        for day in DAYS for hour in active_hours(day)
+        for day in DAYS for hour in active_hours(day, mode)
         if len(desk[(day, hour)]) < required[(day, hour)]
     ]
 
@@ -416,6 +413,7 @@ def generate_desk_schedule(
     weekly_max_b: int,
     daily_max: int,
     two_person_slots: list[str] | set[str],
+    mode: str = DEFAULT_TERM_MODE,
 ) -> tuple[dict, list[str]]:
     """여러 시드로 데스크표를 만들어 미충족 칸이 가장 적고 2시간 블록이 많은 결과를 고른다."""
     best = None
@@ -429,6 +427,7 @@ def generate_desk_schedule(
             daily_max=daily_max,
             two_person_slots=two_person_slots,
             seed=20260808 + attempt * 71,
+            mode=mode,
         )
         key = (len(result["shortages"]), -result["two_hour_blocks"], result["one_hour_blocks"], len(warnings))
         if best is None or key < best_key:
@@ -440,9 +439,10 @@ def generate_desk_schedule(
     return best
 
 
-def build_full_demo(students: list[dict], min_staff: int) -> dict:
-    full_result, warnings = generate_full_schedule(students, min_staff=min_staff)
-    counts = [len(full_result["schedule"][day][str(hour)]) for day in DAYS for hour in active_hours(day)]
+def build_full_demo(students: list[dict], min_staff: int, *, mode: str = DEFAULT_TERM_MODE) -> dict:
+    mode = normalize_term_mode(mode)
+    full_result, warnings = generate_full_schedule(students, min_staff=min_staff, mode=mode)
+    counts = [len(full_result["schedule"][day][str(hour)]) for day in DAYS for hour in active_hours(day, mode)]
     student_summary = []
     for student in sorted(students, key=lambda item: item["name"]):
         sid = student["id"]
@@ -471,6 +471,8 @@ def build_full_demo(students: list[dict], min_staff: int) -> dict:
             "one_hour_blocks": 0,
             "warnings": warnings,
             "full_settings": {"min_staff": min_staff},
+            # 생성 당시 근로 모드. 데스크 시간표·엑셀이 같은 운영 칸 기준을 쓰도록 결과에 함께 남긴다.
+            "term_mode": mode,
         },
     }
 
@@ -487,6 +489,8 @@ def build_desk_from_full(
     full_schedule = full_run.get("full_schedule") or {}
     if not full_schedule:
         raise ValueError("먼저 전체 시간표를 생성해 주세요.")
+    # 데스크는 전체 시간표를 만들 때의 근로 모드 운영 칸을 그대로 따른다.
+    mode = normalize_term_mode(full_run.get("summary", {}).get("term_mode"))
 
     desk_result, warnings = generate_desk_schedule(
         students,
@@ -495,8 +499,9 @@ def build_desk_from_full(
         weekly_max_b=weekly_max_b,
         daily_max=daily_max,
         two_person_slots=two_person_slots,
+        mode=mode,
     )
-    desk_counts = [len(desk_result["schedule"][day][str(hour)]) for day in DAYS for hour in active_hours(day)]
+    desk_counts = [len(desk_result["schedule"][day][str(hour)]) for day in DAYS for hour in active_hours(day, mode)]
 
     # 전체 근로시간은 기존 run의 학생별 요약을 그대로 유지하고 데스크 시간만 덧붙인다.
     base_summary = {item["student_no"]: item for item in full_run.get("student_summary", [])}
@@ -535,8 +540,8 @@ def build_desk_from_full(
 
 
 # v4.2 호환용: 기존 한 번에 생성 엔드포인트가 호출되어도 기본 데모 설정으로 동작한다.
-def build_demo_schedules(students: list[dict]) -> dict:
-    full = build_full_demo(students, min_staff=5)
+def build_demo_schedules(students: list[dict], *, mode: str = DEFAULT_TERM_MODE) -> dict:
+    full = build_full_demo(students, min_staff=5, mode=mode)
     return build_desk_from_full(
         students,
         full,
