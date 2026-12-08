@@ -107,7 +107,11 @@
     return total;
   };
 
+  const isVacation = cfg.termMode === "vacation";
+
+  // A/B형 월 범위 경고는 학기에만 적용한다. 방학은 주 40시간 상한만 안내·차단한다.
   const getWeeklyHourWarnings = () => {
+    if (isVacation) return [];
     const limits = cfg.workTypeLimits?.[currentWorkType];
     if (!limits) return [];
     const total = firstChoiceTotal();
@@ -123,6 +127,13 @@
 
   const renderWeeklyNotice = () => {
     if (!weeklyHoursNotice) return;
+    if (isVacation) {
+      const total = firstChoiceTotal();
+      const over = total > cfg.vacationMaxWeekly;
+      weeklyHoursNotice.className = `weekly-hours-notice ${over ? "warning" : "ok"}`;
+      weeklyHoursNotice.innerHTML = `<strong>방학 중 1순위 주 최대 ${cfg.vacationMaxWeekly}시간</strong><span>현재 1순위 ${total}시간${over ? ` · ${cfg.vacationMaxWeekly}시간을 넘으면 저장할 수 없습니다.` : ""}</span>`;
+      return;
+    }
     const limits = cfg.workTypeLimits?.[currentWorkType];
     if (!limits) {
       weeklyHoursNotice.className = "weekly-hours-notice muted-notice";

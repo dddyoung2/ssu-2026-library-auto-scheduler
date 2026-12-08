@@ -171,6 +171,25 @@
         <td><button class="btn secondary small save-student" type="button">수정 저장</button></td>
       </tr>`).join("");
 
+    // 행의 이름·학번·유형·활성 값은 "수정 저장"을 눌러야 서버에 반영된다.
+    // 저장 전 값이 달라지면 행과 버튼을 강조해 저장이 필요하다는 것을 보여 준다.
+    tbody.querySelectorAll("tr[data-student-id]").forEach(row => {
+      const fields = [".student-name", ".student-no", ".student-work-type", ".student-active"].map(sel => row.querySelector(sel));
+      const original = fields.map(field => field.value);
+      const button = row.querySelector(".save-student");
+      const refresh = () => {
+        const changed = fields.some((field, index) => field.value !== original[index]);
+        row.classList.toggle("row-dirty", changed);
+        button.classList.toggle("primary", changed);
+        button.classList.toggle("secondary", !changed);
+        button.textContent = changed ? "저장 필요" : "수정 저장";
+      };
+      fields.forEach(field => {
+        field.addEventListener("input", refresh);
+        field.addEventListener("change", refresh);
+      });
+    });
+
     document.querySelectorAll(".view-student-schedule").forEach(button => button.addEventListener("click", () => {
       const row = button.closest("tr");
       openStudentSchedule(row.dataset.studentId).catch(error => showToast(error.message || "시간표를 불러오지 못했습니다.", true));
@@ -462,7 +481,7 @@
           return;
         }
         const message = `${termModeLabel(currentTermMode)} → ${termModeWithParticle(nextMode)} 바뀝니다.\n`
-          + `제출된 스케줄 ${status.schedule_count ?? 0}건이 초기화됩니다(학생 명단·변경 이력은 유지).\n계속할까요?`;
+          + `저장된 스케줄 ${status.schedule_count ?? 0}건(임시저장·비활성 학생 포함)이 초기화됩니다(학생 명단·변경 이력은 유지).\n계속할까요?`;
         if (!confirm(message)) return;
       }
       const response = await fetch("/api/admin/student-access", {

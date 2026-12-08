@@ -79,6 +79,20 @@ app.add_middleware(
     max_age=60 * 60 * 8,
 )
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.middleware("http")
+async def no_store_pages(request: Request, call_next):
+    """로그인이 필요한 화면·API는 브라우저가 저장하지 않게 한다.
+
+    로그아웃 후 뒤로가기를 눌러도 이전 관리자·학생 화면이 캐시에서 다시 보이지 않도록 한다.
+    """
+    response = await call_next(request)
+    if not request.url.path.startswith("/static"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
 
 
@@ -296,11 +310,12 @@ def api_save_schedule(request: Request, payload: SchedulePayload):
         raise HTTPException(status_code=401, detail="현재 활성화된 근로학생 계정이 아닙니다.")
     if payload.state == "submitted" and student.work_type not in {"A", "B"}:
         raise HTTPException(status_code=422, detail="최종 제출 전에 근로유형 A 또는 B를 선택해 주세요.")
+    mode = get_term_mode()
     try:
-        schedule = validate_schedule(payload.schedule, get_term_mode())
+        schedule = validate_schedule(payload.schedule, mode)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    warnings = weekly_first_choice_warnings(schedule, student.work_type) if payload.state == "submitted" else []
+    warnings = weekly_first_choice_warnings(schedule, student.work_type, mode) if payload.state == "submitted" else []
     meta = save_student_schedule(student_id, schedule, payload.state)
     return {"ok": True, **meta, "schedule": schedule, "work_type": student.work_type, "warnings": warnings}
 

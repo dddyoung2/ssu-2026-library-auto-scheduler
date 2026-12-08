@@ -563,6 +563,11 @@ def test_student_page_shows_semester_mode_and_21_closing_time():
         assert "18:00~21:00" in page
         assert "22:00" not in page
         assert '"\\ud1a0": [9, 10, 11, 12, 13, 14]' in page  # tojson은 한글을 \u 이스케이프한다("토")
+        # 학기: A/B형 월 범위 안내와 기존 근태 문구를 유지한다.
+        assert "A형은 월 56~80시간" in page
+        assert "데스크 또는 배가 업무가 별도로 배정됩니다." in page
+        assert "‘운영 안 함’ 칸은 선택할 수 없습니다." in page
+        assert "회색 칸" not in page
 
 
 def test_student_page_shows_vacation_rules_and_hides_saturday_rules():
@@ -587,3 +592,64 @@ def test_student_page_shows_vacation_rules_and_hides_saturday_rules():
         assert "시험기간에는 토요일" not in page
         assert '"\\ud1a0": []' in page  # "토": []
         assert 'termMode: "vacation"' in page
+        # 방학: 근로유형 선택은 유지하되 A/B형 월 범위 문구 대신 주 40시간만 안내한다.
+        assert 'id="studentWorkType"' in page
+        assert "A형 (방학 중 주 최대 40시간)" in page and "B형 (방학 중 주 최대 40시간)" in page
+        assert "A형은 월 56~80시간" not in page and "월 56~80시간" not in page
+        assert "근로유형과 관계없이 1순위 근로시간을 주 최대 40시간" in page
+        assert "데스크 업무가 별도로 배정됩니다." in page and "배가 업무" not in page
+        assert "근태관리 프로그램(엑셀출석부)" in page
+        assert "‘운영 안 함’ 칸은 선택할 수 없습니다." in page
+
+
+def first_choice_schedule(hours):
+    """월요일 10시부터 1순위를 hours시간(하루 최대 4시간 연속 규칙 안에서) 칠한 시간표."""
+    schedule = build_schedule()
+    for day in ["월", "화", "수", "목", "금"]:
+        for hour in (10, 11, 12, 13):
+            if hours <= 0:
+                return schedule
+            schedule[day][str(hour)] = "first"
+            hours -= 1
+    return schedule
+
+
+def test_ab_weekly_warnings_apply_only_in_semester():
+    reset_db()
+    seed_student(work_type="A")
+    with TestClient(app) as client:
+        client.post("/login/student", data={"name": "테스트학생", "student_no": "20260001"})
+        # 학기: A형 주 권장 14~20시간보다 적으면 경고가 나온다.
+        semester = client.put("/api/me/schedule", json={"schedule": first_choice_schedule(4), "state": "submitted"})
+        assert semester.status_code == 200
+        assert semester.json()["warnings"]
+        client.post("/logout")
+
+        login_admin(client)
+        switch_term_mode(client, "vacation")
+        client.delete("/api/admin/student-access")
+        client.post("/logout")
+
+        # 방학: A/B형 월 범위 경고는 없고, 주 40시간 상한만 적용된다.
+        client.post("/login/student", data={"name": "테스트학생", "student_no": "20260001"})
+        vacation = client.put("/api/me/schedule", json={"schedule": first_choice_schedule(4), "state": "submitted"})
+        assert vacation.status_code == 200
+        assert vacation.json()["warnings"] == []
+
+
+def test_validators_skip_ab_warnings_in_vacation():
+    from app.validators import weekly_first_choice_warnings
+    schedule = first_choice_schedule(2)
+    assert weekly_first_choice_warnings(schedule, "A", "semester")
+    assert weekly_first_choice_warnings(schedule, "A", "vacation") == []
+
+
+def test_pages_and_api_are_not_cached_but_static_files_are():
+    reset_db()
+    with TestClient(app) as client:
+        assert client.get("/").headers["cache-control"] == "no-store"
+        assert client.get("/health").headers["cache-control"] == "no-store"
+        login_admin(client)
+        assert client.get("/admin").headers["cache-control"] == "no-store"
+        assert client.get("/api/admin/students").headers["cache-control"] == "no-store"
+        assert client.get("/static/style.css").headers.get("cache-control") != "no-store"
