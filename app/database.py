@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv
 import json
 import random
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
@@ -16,6 +16,11 @@ from app.config import (
     DAYS,
     DEFAULT_TERM_MODE,
     HOURS,
+    RESET_BACKUP_VALID_MINUTES,
+    RESET_CONFIRM_TEXTS,
+    RESET_KIND_ALL,
+    RESET_KIND_LABELS,
+    RESET_KIND_SCHEDULES,
     TERM_MODE_LABELS,
     USERS_CSV,
     active_hours,
@@ -109,6 +114,12 @@ ACCESS_END_KEY = "student_access_end_utc"
 ACCESS_MANUAL_LOCK_KEY = "student_access_manual_lock"
 TERM_MODE_KEY = "term_mode"
 TERM_MODE_CHANGED_AT_KEY = "term_mode_changed_at"
+# 관리자 초기화 기록(docs/spec.md 5.8). 마지막 백업 기록은 전체 초기화 1회에 소모된다.
+LAST_BACKUP_AT_KEY = "last_backup_at"
+LAST_BACKUP_BY_KEY = "last_backup_by"
+LAST_RESET_AT_KEY = "last_reset_at"
+LAST_RESET_KIND_KEY = "last_reset_kind"
+LAST_RESET_BY_KEY = "last_reset_by"
 
 
 class AccessConflictError(Exception):
@@ -753,3 +764,166 @@ def latest_schedule_run() -> dict | None:
             "student_summary": json.loads(row.student_summary_json),
             "summary": json.loads(row.summary_json),
         }
+
+
+# ---------------------------------------------------------------------------
+# 관리자 초기화(docs/spec.md 5.8)
+# ---------------------------------------------------------------------------
+
+
+def _parse_utc(value: str) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _table_count(session, model) -> int:
+    return int(session.scalar(select(func.count()).select_from(model)) or 0)
+
+
+def _backup_valid_until(session) -> datetime | None:
+    backup_at = _parse_utc(_setting_value(session, LAST_BACKUP_AT_KEY))
+    return backup_at + timedelta(minutes=RESET_BACKUP_VALID_MINUTES) if backup_at else None
+
+
+def reset_status(now: datetime | None = None) -> dict:
+    """위험 구역 화면용: 현재 데이터 건수, 마지막 백업·초기화 기록, 전체 초기화 가능 여부."""
+    now_utc = now or utcnow()
+    with SessionLocal() as session:
+        valid_until = _backup_valid_until(session)
+        last_reset_kind = _setting_value(session, LAST_RESET_KIND_KEY)
+        status = {
+            "counts": {
+                "students": _table_count(session, Student),
+                "schedules": _table_count(session, Schedule),
+                "schedule_revisions": _table_count(session, ScheduleRevision),
+                "schedule_audits": _table_count(session, ScheduleAudit),
+                "schedule_runs": _table_count(session, ScheduleRun),
+            },
+            "last_backup_at": _setting_value(session, LAST_BACKUP_AT_KEY) or None,
+            "last_backup_by": _setting_value(session, LAST_BACKUP_BY_KEY) or None,
+            "backup_valid_until": valid_until.isoformat() if valid_until else None,
+            "backup_valid": bool(valid_until and now_utc <= valid_until),
+            "backup_valid_minutes": RESET_BACKUP_VALID_MINUTES,
+            "last_reset_at": _setting_value(session, LAST_RESET_AT_KEY) or None,
+            "last_reset_kind": last_reset_kind or None,
+            "last_reset_kind_label": RESET_KIND_LABELS.get(last_reset_kind),
+            "last_reset_by": _setting_value(session, LAST_RESET_BY_KEY) or None,
+            "confirm_texts": dict(RESET_CONFIRM_TEXTS),
+        }
+    access = student_access_status(now_utc)
+    status["student_access_open"] = access["is_open"]
+    status["term_mode"] = access["term_mode"]
+    return status
+
+
+def build_reset_backup(admin_id: str) -> dict:
+    """전체 초기화 전 백업: 학생 명단 + 학생별 최신 스케줄 + 최신 생성 결과.
+
+    백업을 만든 시각·관리자를 system_settings에 기록하고, 그 뒤 일정 시간 안에서만 전체 초기화를 허용한다.
+    변경 이력(revisions/audits)은 포함하지 않는다(docs/spec.md 5.8).
+    """
+    now = utcnow()
+    with SessionLocal() as session:
+        students = session.scalars(select(Student).order_by(Student.id)).all()
+        schedules = {row.student_id: row for row in session.scalars(select(Schedule)).all()}
+        mode = _term_mode(session)
+        students_data = []
+        for student in students:
+            schedule = schedules.get(student.id)
+            students_data.append({
+                "name": student.name,
+                "student_no": student.student_no,
+                "work_type": student.work_type,
+                "active": student.active,
+                "schedule": None if schedule is None else {
+                    "state": schedule.state,
+                    "saved_at": schedule.saved_at.isoformat(),
+                    "submitted_at": schedule.submitted_at.isoformat() if schedule.submitted_at else None,
+                    "schedule": json.loads(schedule.schedule_json),
+                },
+            })
+        _set_setting(session, LAST_BACKUP_AT_KEY, now.isoformat())
+        _set_setting(session, LAST_BACKUP_BY_KEY, admin_id)
+        session.commit()
+    return {
+        "backup_version": 1,
+        "created_at": now.isoformat(),
+        "created_by": admin_id,
+        "term_mode": mode,
+        "term_mode_label": TERM_MODE_LABELS[mode],
+        "student_count": len(students_data),
+        "schedule_count": len(schedules),
+        "students": students_data,
+        "latest_schedule_run": latest_schedule_run(),
+    }
+
+
+def _check_reset_allowed(kind: str, confirm_text: str) -> None:
+    if student_access_status()["is_open"]:
+        raise AccessConflictError(
+            "학생 입력이 열려 있는 동안에는 초기화할 수 없습니다. "
+            "먼저 '지금 학생 로그인 잠금'으로 잠근 뒤 실행해 주세요."
+        )
+    expected = RESET_CONFIRM_TEXTS[kind]
+    if (confirm_text or "").strip() != expected:
+        raise ValueError(f"확인 문구가 일치하지 않습니다. '{expected}'를 정확히 입력해 주세요.")
+
+
+def _record_reset(session, kind: str, admin_id: str, now: datetime) -> None:
+    _set_setting(session, LAST_RESET_AT_KEY, now.isoformat())
+    _set_setting(session, LAST_RESET_KIND_KEY, kind)
+    _set_setting(session, LAST_RESET_BY_KEY, admin_id)
+
+
+def reset_schedules_only(confirm_text: str, admin_id: str) -> dict:
+    """스케줄만 초기화: schedules·schedule_runs만 지우고 명단과 변경 이력은 남긴다."""
+    _check_reset_allowed(RESET_KIND_SCHEDULES, confirm_text)
+    now = utcnow()
+    with SessionLocal() as session:
+        run_count = _table_count(session, ScheduleRun)
+        cleared = _clear_schedules(session)
+        _record_reset(session, RESET_KIND_SCHEDULES, admin_id, now)
+        session.commit()
+    return {
+        "kind": RESET_KIND_SCHEDULES,
+        "deleted": {"schedules": cleared, "schedule_runs": run_count},
+        "reset_at": now.isoformat(),
+    }
+
+
+def reset_students_and_schedules(confirm_text: str, admin_id: str, now: datetime | None = None) -> dict:
+    """학생+스케줄 초기화: 학생과 연결된 기록 전부를 한 트랜잭션에서 지운다.
+
+    직전 백업(기본 10분 이내)이 있어야 하며, 실행하면 그 백업 기록은 소모된다(같은 백업으로 두 번 실행 불가).
+    입력기간·근로 모드 설정(system_settings)과 관리자 계정은 유지한다.
+    """
+    _check_reset_allowed(RESET_KIND_ALL, confirm_text)
+    now_utc = now or utcnow()
+    with SessionLocal() as session:
+        valid_until = _backup_valid_until(session)
+        if valid_until is None or now_utc > valid_until:
+            raise AccessConflictError(
+                f"전체 초기화 전에 백업을 내려받아 주세요. 백업 후 {RESET_BACKUP_VALID_MINUTES}분 안에만 실행할 수 있습니다."
+            )
+        deleted = {
+            "schedule_audits": _table_count(session, ScheduleAudit),
+            "schedule_revisions": _table_count(session, ScheduleRevision),
+            "schedules": _table_count(session, Schedule),
+            "schedule_runs": _table_count(session, ScheduleRun),
+            "students": _table_count(session, Student),
+        }
+        # FK 순서: audits → revisions → schedules → runs → students (docs/spec.md 5.8)
+        session.execute(delete(ScheduleAudit))
+        session.execute(delete(ScheduleRevision))
+        session.execute(delete(Schedule))
+        session.execute(delete(ScheduleRun))
+        session.execute(delete(Student))
+        _set_setting(session, LAST_BACKUP_AT_KEY, "")
+        _record_reset(session, RESET_KIND_ALL, admin_id, now_utc)
+        session.commit()
+    return {"kind": RESET_KIND_ALL, "deleted": deleted, "reset_at": now_utc.isoformat()}
