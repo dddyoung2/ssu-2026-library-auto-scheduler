@@ -238,6 +238,10 @@
 .student-manage-table tr.inactive-row td:last-child{background:#f7f8fa}
 .student-manage-table .view-student-schedule,
 .student-manage-table .save-student{white-space:nowrap}
+/* 수정 저장 전 값이 바뀐 행 */
+.student-manage-table tr.row-dirty{opacity:1}
+.student-manage-table tr.row-dirty td{background:#fff8e1}
+.student-manage-table tr.row-dirty td:first-child{box-shadow:inset 3px 0 0 #e0a800}
 .alert.warning p{margin:8px 0 0}
 
 @media(max-width:980px){
@@ -260,6 +264,8 @@
 .term-mode-control{display:flex;align-items:center;gap:10px}
 .term-mode-hint{color:#9b241a;font-size:12px;font-weight:800;white-space:nowrap}
 .term-mode-hint[hidden]{display:none}
+/* 안내 문구가 나타나거나 사라져도 세그먼트는 항상 오른쪽 같은 자리에 둔다(모바일 흔들림 방지). */
+.term-mode-control .segmented{margin-left:auto}
 .segmented{display:inline-flex;align-items:center;background:#eef1f5;border-radius:999px;padding:3px;gap:3px}
 .segmented button{appearance:none;border:0;background:transparent;font:inherit;font-size:12px;font-weight:850;color:#667085;min-width:88px;padding:7px 11px;border-radius:999px;cursor:pointer;line-height:1.2;white-space:nowrap}
 .segmented button.active{background:#fff;color:var(--primary);box-shadow:0 1px 3px rgba(22,34,54,.16)}

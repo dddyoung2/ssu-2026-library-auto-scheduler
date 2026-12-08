@@ -16,14 +16,23 @@
   <div>
     <p class="eyebrow">근로유형 선택</p>
     <h2>A형 또는 B형을 선택해 주세요.</h2>
+    {% if is_vacation %}
+    <p class="muted">방학 중에는 근로유형과 관계없이 1순위 근로시간을 주 최대 {{ vacation_max_weekly }}시간까지 선택할 수 있습니다(한국장학재단 규정). 근로유형은 학기 중 배정에 사용되므로 선택해 두세요.</p>
+    {% else %}
     <p class="muted">A형은 월 56~80시간(주 작성 권장 14~20시간), B형은 월 28~40시간(주 작성 권장 7~10시간)입니다. 주간 기준은 제출 전 안내용이며 실제 월별 근로일수에 따라 조정할 수 있습니다.</p>
+    {% endif %}
   </div>
   <div class="work-type-controls">
     <label>근로유형
       <select id="studentWorkType">
         <option value="">선택하세요</option>
+        {% if is_vacation %}
+        <option value="A">A형 (방학 중 주 최대 {{ vacation_max_weekly }}시간)</option>
+        <option value="B">B형 (방학 중 주 최대 {{ vacation_max_weekly }}시간)</option>
+        {% else %}
         <option value="A">A형 · 월 56~80시간 / 주 권장 14~20시간</option>
         <option value="B">B형 · 월 28~40시간 / 주 권장 7~10시간</option>
+        {% endif %}
       </select>
     </label>
     <button id="saveWorkType" class="btn secondary" type="button">유형 저장</button>
@@ -42,7 +51,7 @@
     {% else %}
     평일 {{ open_time }}~{{ close_time }}, 토요일 {{ '%02d:00'|format(active_hours['토'][0]) }}~{{ '%02d:00'|format(active_hours['토'][-1] + 1) }}에 운영합니다.
     {% endif %}
-    회색 칸은 운영하지 않는 시간이라 선택할 수 없습니다.
+    ‘운영 안 함’ 칸은 선택할 수 없습니다.
   </p>
   <div class="quick-rule-grid">
     <div class="quick-rule"><strong>① 1시간 단위 작성</strong><span>근로시간은 1시간 단위로 선택하며 30분 단위 근로는 작성하지 않습니다.</span></div>
@@ -99,8 +108,13 @@
       <div class="guide-group">
         <h3>최종 배정 및 근태관리</h3>
         <ul>
+          {% if is_vacation %}
+          <li>학생별 전체 근로시간표가 확정된 뒤 데스크 업무가 별도로 배정됩니다.</li>
+          <li>근로 출퇴근 시 한국장학재단 출근부와 별도로 근태관리 프로그램(엑셀출석부)을 반드시 작성해야 합니다.</li>
+          {% else %}
           <li>학생별 전체 근로시간표가 확정된 뒤 데스크 또는 배가 업무가 별도로 배정됩니다.</li>
           <li>근로 출퇴근 시 한국장학재단 출근부와 별도로 근태관리 프로그램을 반드시 작성해야 합니다.</li>
+          {% endif %}
           <li>근태관리 프로그램을 작성하지 않으면 장학재단 출근부에 입력했더라도 근로시간으로 인정되지 않을 수 있습니다.</li>
         </ul>
       </div>
@@ -191,5 +205,5 @@ window.SCHEDULE_CONFIG = {
   vacationMaxWeekly: {{ vacation_max_weekly }}
 };
 </script>
-<script src="/static/schedule.js?v=48"></script>
+<script src="/static/schedule.js?v=49"></script>
 {% endblock %}

@@ -100,13 +100,18 @@ def first_choice_total(schedule: dict[str, dict[str, str]]) -> int:
     )
 
 
-def weekly_first_choice_warnings(schedule: dict[str, dict[str, str]], work_type: str) -> list[str]:
+def weekly_first_choice_warnings(
+    schedule: dict[str, dict[str, str]], work_type: str, mode: str = DEFAULT_TERM_MODE
+) -> list[str]:
     """A/B유형 월 한도를 4주로 나눈 주간 안내 범위를 기준으로 경고를 반환한다.
 
     경고는 제출을 막지 않는다. 실제 월별 근로일수/주차 수에 따라 운영자가 조정할 수 있기 때문이다.
+    A/B형 월 범위는 학기에만 적용하고, 방학은 주 40시간 하드 검증(validate_schedule)만 쓴다.
     """
     from app.config import WORK_TYPE_LIMITS
 
+    if mode == TERM_MODE_VACATION:
+        return []
     work_type = (work_type or "").strip().upper()
     limits = WORK_TYPE_LIMITS.get(work_type)
     if not limits:
