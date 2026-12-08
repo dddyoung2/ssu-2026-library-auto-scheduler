@@ -38,6 +38,13 @@ TERM_MODE_ACTIVE_HOURS: dict[str, dict[str, list[int]]] = {
 # 한국장학재단 국가근로장학금 규정: 방학 중 주 40시간. 방학 모드에서만 저장 시 하드 검증한다.
 VACATION_MAX_WEEKLY_FIRST_CHOICE_HOURS = 40
 
+# 관리자 초기화(docs/spec.md 5.8): 확인 문구와, 전체 초기화 전에 받은 백업이 유효한 시간.
+RESET_KIND_SCHEDULES = "schedules"
+RESET_KIND_ALL = "all"
+RESET_CONFIRM_TEXTS = {RESET_KIND_SCHEDULES: "스케줄 초기화", RESET_KIND_ALL: "전체 초기화"}
+RESET_KIND_LABELS = {RESET_KIND_SCHEDULES: "스케줄만 초기화", RESET_KIND_ALL: "학생+스케줄 초기화"}
+RESET_BACKUP_VALID_MINUTES = 10
+
 
 def normalize_term_mode(mode: str | None) -> str:
     """저장된 적 없거나 알 수 없는 값이면 학기로 간주한다."""

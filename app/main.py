@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import logging
 import secrets
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -32,10 +34,12 @@ from app.config import (
 )
 from app.admin_auth import admin_id_is_active, load_admin_credentials
 from app.database import (
+    SEOUL_TZ,
     AccessConflictError,
     active_student_count,
     admin_students,
     authenticate_student,
+    build_reset_backup,
     create_student,
     generate_dummy_students,
     get_student,
@@ -44,6 +48,9 @@ from app.database import (
     init_database,
     latest_schedule_run,
     ping_database,
+    reset_schedules_only,
+    reset_status,
+    reset_students_and_schedules,
     save_schedule_run,
     save_student_schedule,
     schedule_count,
@@ -70,7 +77,8 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title=APP_TITLE, lifespan=lifespan)
+# 자동 API 문서(/docs, /redoc, /openapi.json)는 끈다. 관리자 API 목록이 외부에 노출되지 않도록 한다.
+app = FastAPI(title=APP_TITLE, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     SessionMiddleware,
     secret_key=SESSION_SECRET,
@@ -141,6 +149,11 @@ class StudentAccessWindowPayload(BaseModel):
 class AdminSchedulePayload(BaseModel):
     schedule: dict
     state: Literal["draft", "submitted"]
+
+
+class ResetPayload(BaseModel):
+    # 실수 방지용으로 관리자가 직접 입력하는 문구("스케줄 초기화" / "전체 초기화").
+    confirm_text: str = ""
 
 
 def current_student_id(request: Request) -> int:
@@ -381,6 +394,58 @@ def api_admin_lock_student_access(request: Request):
 def api_admin_clear_student_access(request: Request):
     require_admin(request)
     return clear_student_access_window()
+
+
+# --- 관리자 초기화 (docs/spec.md 5.8) ---------------------------------------
+
+
+@app.get("/api/admin/reset/status")
+def api_admin_reset_status(request: Request):
+    require_admin(request)
+    return reset_status()
+
+
+@app.post("/api/admin/reset/backup")
+def api_admin_reset_backup(request: Request):
+    """학생 명단 + 최신 스케줄 + 최신 생성 결과를 JSON 파일로 내려준다. 받은 시각부터 10분간 전체 초기화가 허용된다."""
+    require_admin(request)
+    admin_id = str(request.session.get("admin_id", "관리자"))
+    backup = build_reset_backup(admin_id)
+    stamp = datetime.fromisoformat(backup["created_at"]).astimezone(SEOUL_TZ).strftime("%Y%m%d-%H%M%S")
+    filename = f"lissurary-backup-{stamp}.json"
+    return Response(
+        content=json.dumps(backup, ensure_ascii=False, indent=2).encode("utf-8"),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/admin/reset/schedules")
+def api_admin_reset_schedules(request: Request, payload: ResetPayload):
+    require_admin(request)
+    admin_id = str(request.session.get("admin_id", "관리자"))
+    try:
+        result = reset_schedules_only(payload.confirm_text, admin_id)
+    except AccessConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    logger.warning("관리자 초기화: 스케줄만 초기화 by=%s deleted=%s", admin_id, result["deleted"])
+    return {"ok": True, **result, "status": reset_status()}
+
+
+@app.post("/api/admin/reset/all")
+def api_admin_reset_all(request: Request, payload: ResetPayload):
+    require_admin(request)
+    admin_id = str(request.session.get("admin_id", "관리자"))
+    try:
+        result = reset_students_and_schedules(payload.confirm_text, admin_id)
+    except AccessConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    logger.warning("관리자 초기화: 학생+스케줄 초기화 by=%s deleted=%s", admin_id, result["deleted"])
+    return {"ok": True, **result, "status": reset_status()}
 
 
 @app.get("/api/admin/students/{student_id}/schedule")

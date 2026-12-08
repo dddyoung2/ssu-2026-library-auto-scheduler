@@ -653,3 +653,172 @@ def test_pages_and_api_are_not_cached_but_static_files_are():
         assert client.get("/admin").headers["cache-control"] == "no-store"
         assert client.get("/api/admin/students").headers["cache-control"] == "no-store"
         assert client.get("/static/style.css").headers.get("cache-control") != "no-store"
+
+
+# --- 관리자 초기화 (docs/spec.md 5.8) ---------------------------------------
+
+
+def table_counts():
+    from app.database import (
+        SessionLocal, Schedule, ScheduleAudit, ScheduleRevision, ScheduleRun, Student, SystemSetting,
+    )
+    from sqlalchemy import func, select
+    with SessionLocal() as session:
+        count = lambda model: session.scalar(select(func.count()).select_from(model))
+        return {
+            "students": count(Student),
+            "schedules": count(Schedule),
+            "revisions": count(ScheduleRevision),
+            "audits": count(ScheduleAudit),
+            "runs": count(ScheduleRun),
+            "settings": {row.key: row.value for row in session.scalars(select(SystemSetting)).all()},
+        }
+
+
+def seed_reset_data(client):
+    """학생 2명이 각각 시간표를 저장(이력 생성)하고, 생성 결과 1건이 있는 상태를 만든다."""
+    from app.database import save_schedule_run
+    seed_student("초기화학생1", "20269001", "A")
+    seed_student("초기화학생2", "20269002", "B")
+    for name, no, state in [("초기화학생1", "20269001", "draft"), ("초기화학생2", "20269002", "submitted")]:
+        client.post("/login/student", data={"name": name, "student_no": no})
+        assert client.put("/api/me/schedule", json={"schedule": first_choice_schedule(4), "state": state}).status_code == 200
+        client.post("/logout")
+    save_schedule_run({"full_schedule": {}, "desk_schedule": {}, "student_summary": [], "summary": {}})
+    login_admin(client)
+
+
+def test_api_docs_pages_are_disabled():
+    reset_db()
+    with TestClient(app) as client:
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert client.get(path).status_code == 404, path
+
+
+def test_reset_apis_require_admin():
+    reset_db()
+    with TestClient(app) as client:
+        assert client.get("/api/admin/reset/status").status_code == 401
+        assert client.post("/api/admin/reset/backup").status_code == 401
+        assert client.post("/api/admin/reset/schedules", json={"confirm_text": "스케줄 초기화"}).status_code == 401
+        assert client.post("/api/admin/reset/all", json={"confirm_text": "전체 초기화"}).status_code == 401
+
+
+def test_reset_schedules_only_keeps_students_history_and_settings():
+    reset_db()
+    with TestClient(app) as client:
+        seed_reset_data(client)
+        before = table_counts()
+        assert before["students"] == 2 and before["schedules"] == 2 and before["runs"] == 1
+        assert before["revisions"] >= 2 and before["audits"] >= 2
+
+        # 학생 입력이 열려 있으면 409
+        opened = client.post("/api/admin/reset/schedules", json={"confirm_text": "스케줄 초기화"})
+        assert opened.status_code == 409
+        assert table_counts()["schedules"] == 2
+
+        switch_term_mode(client, "vacation")  # 모드 저장 시 스케줄만 초기화가 함께 돈다(5.2)
+        assert table_counts()["schedules"] == 0
+        # 입력을 잠깐 열어 학생이 새 모드로 다시 저장한 뒤, 다시 잠근다
+        client.delete("/api/admin/student-access")
+        client.post("/logout")
+        client.post("/login/student", data={"name": "초기화학생1", "student_no": "20269001"})
+        assert client.put("/api/me/schedule", json={"schedule": first_choice_schedule(4), "state": "draft"}).status_code == 200
+        client.post("/logout")
+        login_admin(client)
+        assert client.post("/api/admin/student-access/lock").status_code == 200
+        before = table_counts()
+        assert before["schedules"] == 1
+
+        # 확인 문구가 다르면 422
+        wrong = client.post("/api/admin/reset/schedules", json={"confirm_text": "스케줄초기화"})
+        assert wrong.status_code == 422
+        assert "스케줄 초기화" in wrong.json()["detail"]
+        assert table_counts()["schedules"] == 1
+
+        done = client.post("/api/admin/reset/schedules", json={"confirm_text": " 스케줄 초기화 "})
+        assert done.status_code == 200, done.text
+        body = done.json()
+        assert body["kind"] == "schedules" and body["deleted"]["schedules"] == 1
+
+        after = table_counts()
+        assert after["schedules"] == 0 and after["runs"] == 0
+        assert after["students"] == 2
+        assert after["revisions"] == before["revisions"] and after["audits"] == before["audits"]
+        assert after["settings"]["term_mode"] == "vacation"
+        assert after["settings"]["student_access_manual_lock"] == "1"
+        assert after["settings"]["last_reset_kind"] == "schedules"
+        assert after["settings"]["last_reset_by"] == "admin01"
+        assert body["status"]["last_reset_kind_label"] == "스케줄만 초기화"
+
+
+def test_full_reset_requires_recent_backup_and_deletes_everything_but_settings():
+    reset_db()
+    with TestClient(app) as client:
+        seed_reset_data(client)
+        assert client.post("/api/admin/student-access/lock").status_code == 200
+
+        # 백업 없이 실행하면 409
+        no_backup = client.post("/api/admin/reset/all", json={"confirm_text": "전체 초기화"})
+        assert no_backup.status_code == 409
+        assert "백업" in no_backup.json()["detail"]
+        assert client.get("/api/admin/reset/status").json()["backup_valid"] is False
+
+        # 백업 파일: 학생 명단 + 최신 스케줄 + 최신 생성 결과
+        backup = client.post("/api/admin/reset/backup")
+        assert backup.status_code == 200
+        assert backup.headers["content-disposition"].startswith('attachment; filename="lissurary-backup-')
+        data = backup.json()
+        assert data["student_count"] == 2 and data["schedule_count"] == 2
+        assert {s["student_no"] for s in data["students"]} == {"20269001", "20269002"}
+        assert all(s["schedule"]["schedule"]["월"]["10"] == "first" for s in data["students"])
+        assert data["latest_schedule_run"] is not None
+        status = client.get("/api/admin/reset/status").json()
+        assert status["backup_valid"] is True and status["last_backup_by"] == "admin01"
+
+        # 확인 문구가 다르면 422, 아무것도 지우지 않는다
+        assert client.post("/api/admin/reset/all", json={"confirm_text": "스케줄 초기화"}).status_code == 422
+        assert table_counts()["students"] == 2
+
+        done = client.post("/api/admin/reset/all", json={"confirm_text": "전체 초기화"})
+        assert done.status_code == 200, done.text
+        deleted = done.json()["deleted"]
+        assert deleted["students"] == 2 and deleted["schedules"] == 2 and deleted["schedule_runs"] == 1
+        assert deleted["schedule_revisions"] >= 2 and deleted["schedule_audits"] >= 2
+
+        after = table_counts()
+        assert (after["students"], after["schedules"], after["revisions"], after["audits"], after["runs"]) == (0, 0, 0, 0, 0)
+        # 입력기간·근로 모드 설정은 유지하고, 사용한 백업 기록은 소모된다
+        assert after["settings"]["student_access_manual_lock"] == "1"
+        assert after["settings"]["last_reset_kind"] == "all"
+        assert after["settings"]["last_backup_at"] == ""
+
+        # 같은 백업으로 다시 실행할 수 없다
+        assert client.post("/api/admin/reset/all", json={"confirm_text": "전체 초기화"}).status_code == 409
+        # 관리자 화면은 그대로 쓸 수 있고 학생 목록은 비어 있다
+        assert client.get("/api/admin/students").json()["students"] == []
+        client.delete("/api/admin/student-access")  # 입력을 열어도 지워진 학생은 로그인할 수 없다
+        client.post("/logout")
+        login = client.post("/login/student", data={"name": "초기화학생1", "student_no": "20269001"}, follow_redirects=False)
+        assert login.status_code == 401
+
+
+def test_full_reset_blocked_while_open_and_after_backup_expires():
+    from datetime import timedelta
+    from app.database import AccessConflictError, reset_students_and_schedules, utcnow
+    reset_db()
+    with TestClient(app) as client:
+        seed_reset_data(client)
+        assert client.post("/api/admin/reset/backup").status_code == 200
+        # 백업이 있어도 학생 입력이 열려 있으면 409
+        assert client.post("/api/admin/reset/all", json={"confirm_text": "전체 초기화"}).status_code == 409
+        assert client.post("/api/admin/student-access/lock").status_code == 200
+
+    # 백업 후 10분이 지나면 거부
+    try:
+        reset_students_and_schedules("전체 초기화", "admin01", now=utcnow() + timedelta(minutes=11))
+    except AccessConflictError as exc:
+        assert "10분" in str(exc)
+    else:
+        raise AssertionError("만료된 백업으로 전체 초기화가 실행되었습니다.")
+    assert table_counts()["students"] == 2
