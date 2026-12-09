@@ -66,7 +66,7 @@ from app.database import (
     update_student,
     update_work_type,
 )
-from app.demo_scheduler import build_demo_schedules, build_desk_from_full, build_full_demo
+from app.demo_scheduler import build_desk_from_full, build_full_demo
 from app.exports import build_demo_workbook
 from app.validators import default_schedule, validate_schedule, weekly_first_choice_warnings
 
@@ -634,21 +634,6 @@ def api_generate_desk_schedule(request: Request, payload: DeskScheduleSettings):
             daily_max=payload.daily_max,
             two_person_slots=payload.two_person_slots,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"ok": True, "run": save_schedule_run(result)}
-
-
-@app.post("/api/admin/demo/generate-schedules")
-def api_generate_demo_schedules(request: Request):
-    """v4.2 호환용 기존 데모 엔드포인트."""
-    require_admin(request)
-    require_input_locked_for_generation()
-    students = scheduler_students()
-    if len(students) < 5:
-        raise HTTPException(status_code=422, detail="먼저 더미데이터를 생성해 주세요.")
-    try:
-        result = build_demo_schedules(students, mode=get_term_mode())
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ok": True, "run": save_schedule_run(result)}
