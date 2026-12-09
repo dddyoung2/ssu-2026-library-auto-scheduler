@@ -182,7 +182,7 @@
 
     <div class="desk-two-person-block">
       <div class="result-title no-padding">
-        <div><p class="eyebrow">데스크 2명 허용 시간</p><h3>2명으로 운영 가능한 칸을 선택하세요.</h3><p class="muted">선택하지 않은 시간은 기본 3명으로 배정합니다. 회색 칸은 현재 근로 모드(<span id="deskTermModeLabel">{{ term_mode_labels[term_mode] }}</span>)에서 운영하지 않는 시간입니다.</p></div>
+        <div><p class="eyebrow">데스크 2명 허용 시간</p><h3>2명으로 운영 가능한 칸을 선택하세요.</h3><p class="muted">선택하지 않은 시간은 기본 3명으로 배정합니다. 학생 시간표처럼 누른 채 밀면 지나간 칸이 한 번에 바뀝니다(2명 칸에서 시작하면 해제). 회색 칸은 현재 근로 모드(<span id="deskTermModeLabel">{{ term_mode_labels[term_mode] }}</span>)에서 운영하지 않는 시간입니다.</p></div>
         <button id="clearTwoPersonSlots" class="btn ghost small" type="button">선택 초기화</button>
       </div>
       <div class="table-scroll">
@@ -194,7 +194,7 @@
             {% for day in days %}
               <td>
                 {% set desk_open = hour in term_mode_active_hours[term_mode][day] %}
-                <button type="button" class="desk-count-cell {% if not desk_open %}closed{% endif %}" data-day="{{ day }}" data-hour="{{ hour }}" {% if not desk_open %}disabled{% endif %}>{% if desk_open %}3명{% else %}운영 안 함{% endif %}</button>
+                <button type="button" class="desk-count-cell {% if not desk_open %}closed{% endif %}" data-day="{{ day }}" data-hour="{{ hour }}" {% if not desk_open %}disabled{% endif %}>{% if desk_open %}3명{% else %}운영 안&nbsp;함{% endif %}</button>
               </td>
             {% endfor %}
             </tr>
@@ -246,6 +246,7 @@
         <div>
           <strong>최신 저장 시간표</strong>
           <p class="muted modal-helper">학생 입력 화면과 같은 상태 색상으로 표시됩니다.</p>
+          <div id="studentSchedulePopupTotals" class="popup-totals" aria-live="polite"></div>
         </div>
         <div class="student-schedule-mode-actions">
           <span id="studentScheduleAccessBadge" class="access-status-badge small">확인 중</span>
@@ -285,5 +286,5 @@ window.ADMIN_SCHEDULE_CONFIG = {
   accessModeLabels: {{ access_mode_labels | tojson }}
 };
 </script>
-<script src="/static/admin.js?v=55"></script>
+<script src="/static/admin.js?v=60"></script>
 {% endblock %}

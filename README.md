@@ -153,6 +153,19 @@ uvicorn app.main:app --reload
 ```
 브라우저: `http://127.0.0.1:8000`
 
+### 로컬 테스트: SQLite와 loadtest DB
+
+| 하고 싶은 것 | 실행 명령 | 쓰는 DB |
+|---|---|---|
+| 평소 개발·화면 확인 | `uvicorn app.main:app --reload` | `data/app.db`(SQLite, 자동 생성) |
+| Postgres(loadtest DB)로 확인 | `uvicorn app.main:app --reload --env-file .env` | `.env`의 `DATABASE_URL` |
+| 테스트 DB 파일을 따로 두고 확인 | `uvicorn app.main:app --port 8765 --env-file 다른파일.env` | 그 파일의 `DATABASE_URL`(예: `sqlite:///C:/temp/manual.db`) |
+
+- 앱은 `.env`를 스스로 읽지 않습니다. **`--env-file`을 붙여야만** `.env` 값이 적용되고, 붙이지 않으면 항상 SQLite로 뜹니다(`run_windows.bat`도 `.env`를 읽지 않음).
+- loadtest DB로 로컬에서 로그인하려면 `.env`의 `COOKIE_SECURE=false`가 필요합니다(로컬은 http라서 보안 쿠키가 저장되지 않음).
+- 40명 더미데이터 도구가 필요하면 같은 파일에 `ENABLE_TEST_TOOLS=true`를 넣습니다.
+- ⚠️ `.env`의 `DATABASE_URL`이 **실제 운영 DB**를 가리키는 상태에서는 더미데이터 생성·초기화를 하지 않습니다. 운영 전환 후에는 로컬 `.env`를 loadtest DB 주소로 되돌려 두세요.
+
 **관리자 계정**은 CSV 파일로 관리합니다(개수 제한 없음, 로그인마다 파일을 다시 읽으므로 서버 재시작 불필요). 파일 위치는 다음 순서로 결정됩니다: ①환경변수 `ADMINS_CSV_PATH` ②Render Secret File(`/etc/secrets/admins.csv`, 파일이 존재하면 자동 사용) ③로컬 `data/admins.csv`.
 
 ```csv
