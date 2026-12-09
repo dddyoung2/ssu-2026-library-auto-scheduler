@@ -1031,4 +1031,3 @@ def test_schedules_tab_has_generation_lock_notice():
         login_admin(client)
         page = client.get("/admin").text
         assert 'id="generateLockNotice"' in page
-
