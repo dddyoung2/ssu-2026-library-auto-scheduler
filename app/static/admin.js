@@ -22,6 +22,13 @@
   };
   const escapeHtml = value => String(value ?? "").replace(/[&<>'"]/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[char]));
   const fmt = value => value ? new Date(value).toLocaleString("ko-KR") : "-";
+  // 명단 표는 열이 많아 "12.08 04:43"(서울 기준)처럼 짧게 보여 주고, 전체 시각은 마우스를 올리면 보인다.
+  const shortTimeFormat = new Intl.DateTimeFormat("ko-KR", {timeZone:"Asia/Seoul", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23"});
+  const fmtShort = value => {
+    if (!value) return "-";
+    const parts = Object.fromEntries(shortTimeFormat.formatToParts(new Date(value)).map(part => [part.type, part.value]));
+    return `${parts.month}.${parts.day} ${parts.hour}:${parts.minute}`;
+  };
   const stateLabel = {not_started:"미작성", draft:"임시저장", submitted:"최종 제출"};
 
   const statusLabel = status => cfg.statusMeta?.[status]?.label || status;
@@ -151,6 +158,7 @@
     }
     renderAccessForm();
     renderResetZone();
+    renderGenerateLock();
     const popupBadge = document.getElementById("studentScheduleAccessBadge");
     const editButton = document.getElementById("adminEditScheduleButton");
     const editNotice = document.getElementById("adminScheduleEditNotice");
@@ -162,6 +170,18 @@
     if (editNotice) editNotice.textContent = access.is_open
       ? "학생 입력기간 중에는 충돌 방지를 위해 관리자 수정이 잠겨 있습니다."
       : "학생 입력이 잠긴 상태입니다. 관리자만 이 시간표를 수정할 수 있습니다.";
+  }
+
+  // 시간표 작성은 학생 입력이 닫혀 있을 때만 가능하다(서버도 409로 막음).
+  function generationLocked() { return Boolean(latestStudentAccess?.is_open); }
+  function renderGenerateLock() {
+    const locked = generationLocked();
+    const notice = document.getElementById("generateLockNotice");
+    if (notice) notice.hidden = !locked;
+    for (const id of ["generateFullButton", "generateDeskButton"]) {
+      const button = document.getElementById(id);
+      if (button && !button.dataset.busy) button.disabled = locked;
+    }
   }
 
   async function loadStudentAccess() {
@@ -223,8 +243,8 @@
           <option value="false" ${!student.active ? "selected" : ""}>비활성</option>
         </select></td>
         <td><span class="status-pill ${student.state}">${stateLabel[student.state] || student.state}</span></td>
-        <td>${fmt(student.saved_at)}</td>
-        <td>${fmt(student.submitted_at)}</td>
+        <td class="roster-time" title="${escapeHtml(fmt(student.saved_at))}">${fmtShort(student.saved_at)}</td>
+        <td class="roster-time" title="${escapeHtml(fmt(student.submitted_at))}">${fmtShort(student.submitted_at)}</td>
         <td><button class="btn primary small view-student-schedule" type="button">${student.state === "not_started" ? "시간표 작성" : "시간표 보기"}</button></td>
         <td><button class="btn secondary small save-student" type="button">수정 저장</button></td>
       </tr>`).join("");
@@ -792,6 +812,7 @@
 
   document.getElementById("generateFullButton").addEventListener("click", async event => {
     const minStaff = Number(document.getElementById("fullMinStaff").value);
+    if (generationLocked()) { showToast("학생 입력을 잠금으로 저장한 뒤 작성할 수 있습니다.", true); return; }
     if (!Number.isInteger(minStaff) || minStaff < 1) { showToast("시간당 최소 인원을 입력해 주세요.", true); return; }
     if (latestReadiness && !latestReadiness.ready) {
       showToast(latestReadiness.active_count === 0 ? "먼저 학생 명단을 등록해 주세요." : "활성 학생 전원이 최종 제출한 뒤 생성할 수 있습니다.", true);
@@ -799,6 +820,7 @@
     }
     const button = event.currentTarget;
     button.disabled = true;
+    button.dataset.busy = "1";
     button.textContent = "전체 시간표 계산 중...";
     try {
       const response = await fetch("/api/admin/demo/generate-full", {
@@ -811,12 +833,14 @@
     } catch (error) {
       showToast(error.message || "전체 시간표 생성에 실패했습니다.", true);
     } finally {
-      button.disabled = false;
+      delete button.dataset.busy;
+      button.disabled = generationLocked();
       button.textContent = "전체 시간표 작성";
     }
   });
 
   document.getElementById("generateDeskButton").addEventListener("click", async event => {
+    if (generationLocked()) { showToast("학생 입력을 잠금으로 저장한 뒤 작성할 수 있습니다.", true); return; }
     const weeklyA = Number(document.getElementById("deskWeeklyMaxA").value);
     const weeklyB = Number(document.getElementById("deskWeeklyMaxB").value);
     const dailyMax = Number(document.getElementById("deskDailyMax").value);
@@ -826,6 +850,7 @@
     }
     const button = event.currentTarget;
     button.disabled = true;
+    button.dataset.busy = "1";
     button.textContent = "데스크 배정 계산 중...";
     try {
       const response = await fetch("/api/admin/demo/generate-desk", {
@@ -845,7 +870,8 @@
     } catch (error) {
       showToast(error.message || "데스크 시간표 생성에 실패했습니다.", true);
     } finally {
-      button.disabled = false;
+      delete button.dataset.busy;
+      button.disabled = generationLocked();
       button.textContent = "데스크 시간표 작성";
     }
   });

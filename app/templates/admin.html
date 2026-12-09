@@ -151,6 +151,7 @@
 </section>
 
 <section id="tab-schedules" class="admin-tab-panel">
+  <div id="generateLockNotice" class="alert warning generate-lock-notice" hidden><strong>학생 입력이 열려 있어 시간표를 작성할 수 없습니다.</strong><p>학생이 시간표를 다시 저장하면 작성한 결과가 지워지기 때문입니다. 학생 목록 탭에서 입력 상태를 <strong>잠금</strong>으로 저장한 뒤 작성하세요.</p></div>
   <section class="card admin-setting-card">
     <div class="setting-heading">
       <div><p class="eyebrow">STEP 1</p><h2>전체 근로시간표 설정</h2><p class="muted">모든 학생의 1순위 시간을 먼저 배정합니다. 특정 시간이 최소 인원보다 부족하면 2순위 → 3순위 순으로 학생을 이동 배정하되, 해당 학생의 다른 1순위 시간을 같은 시간만큼 빼서 주간 총 근로시간을 유지합니다.</p></div>
@@ -284,5 +285,5 @@ window.ADMIN_SCHEDULE_CONFIG = {
   accessModeLabels: {{ access_mode_labels | tojson }}
 };
 </script>
-<script src="/static/admin.js?v=53"></script>
+<script src="/static/admin.js?v=55"></script>
 {% endblock %}
