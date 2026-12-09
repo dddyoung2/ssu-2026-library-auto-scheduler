@@ -16,27 +16,35 @@
       <div>
         <p class="eyebrow">학생 입력기간 관리</p>
         <h2>학생 시간표 작성 가능 기간</h2>
-        <p class="muted">시작·마감 시간을 저장하면 해당 기간에만 학생 로그인이 가능합니다. 기간이 끝난 뒤에는 관리자만 학생별 시간표를 수정할 수 있습니다.</p>
+        <p class="muted">입력 상태와 근로 모드를 고른 뒤 저장하세요. 기간 지정이면 시작~마감 사이에만 학생 로그인이 가능하고, 잠금이거나 기간 밖이면 관리자만 학생별 시간표를 수정할 수 있습니다.</p>
       </div>
       <div id="studentAccessBadge" class="access-status-badge">확인 중</div>
     </div>
-    <div class="access-window-controls">
-      <label>입력 시작<input id="studentAccessStart" type="datetime-local"></label>
-      <label>입력 마감<input id="studentAccessEnd" type="datetime-local"></label>
-      <div class="action-group">
-        <div class="term-mode-control">
-          <span class="term-mode-hint" id="termModeHint" hidden></span>
-          <div id="termModeSegment" class="segmented" role="radiogroup" aria-label="근로 모드">
-            {% for key, label in term_mode_labels.items() %}
-            <button type="button" role="radio" data-mode="{{ key }}" class="{% if key == term_mode %}active{% endif %}" aria-checked="{{ 'true' if key == term_mode else 'false' }}">{{ label }}</button>
-            {% endfor %}
-          </div>
+    <div class="access-form">
+      <div class="access-row">
+        <span class="access-row-label">학생 입력 상태</span>
+        <div id="accessModeSegment" class="segmented" role="radiogroup" aria-label="학생 입력 상태">
+          {% for key, label in access_mode_labels.items() %}
+          <button type="button" role="radio" data-access-mode="{{ key }}" aria-checked="false">{{ label }}</button>
+          {% endfor %}
         </div>
-        <div class="action-buttons">
-          <button id="saveAccessWindowButton" class="btn primary" type="button">입력기간 저장</button>
-          <button id="lockStudentAccessButton" class="btn danger-outline" type="button">지금 학생 로그인 잠금</button>
-          <button id="clearAccessWindowButton" class="btn ghost" type="button">기간 설정 해제</button>
+      </div>
+      <div class="access-row access-dates" id="accessWindowFields" hidden>
+        <label>입력 시작<input id="studentAccessStart" type="datetime-local"></label>
+        <label>입력 마감<input id="studentAccessEnd" type="datetime-local"></label>
+      </div>
+      <div class="access-row">
+        <span class="access-row-label">근로 모드</span>
+        <div id="termModeSegment" class="segmented" role="radiogroup" aria-label="근로 모드">
+          {% for key, label in term_mode_labels.items() %}
+          <button type="button" role="radio" data-mode="{{ key }}" class="{% if key == term_mode %}active{% endif %}" aria-checked="{{ 'true' if key == term_mode else 'false' }}">{{ label }}</button>
+          {% endfor %}
         </div>
+        <span class="term-mode-hint" id="termModeHint" hidden></span>
+        <span class="access-save-area">
+          <span class="access-dirty-hint" id="accessDirtyHint" hidden>저장 필요</span>
+          <button id="saveAccessButton" class="btn primary" type="button">저장</button>
+        </span>
       </div>
     </div>
     <p class="muted access-window-description"><span id="termModeChip" class="mode-chip {{ term_mode }}">{{ term_mode_labels[term_mode] }}</span><span id="studentAccessDescription">학생 접근 상태를 불러오는 중입니다.</span></p>
@@ -50,7 +58,7 @@
       <div>
         <p class="eyebrow">학생 명단 관리</p>
         <h2>학생 1명 직접 추가</h2>
-        <p class="muted">최초 배포 시 학생은 0명입니다. 아래에서 직접 추가하거나 CSV 명단을 업로드한 학생만 로그인할 수 있습니다.</p>
+        <p class="muted">처음에는 등록된 학생이 없습니다. 아래에서 직접 추가하거나 CSV 명단을 업로드한 학생만 로그인할 수 있습니다.</p>
       </div>
     </div>
     <form id="addStudentForm" class="student-add-form">
@@ -74,7 +82,7 @@
         <h2>학생 명단 CSV 업로드</h2>
         <p class="muted"><code>name, student_no, work_type, active</code> 4개 열을 사용합니다. 기본은 기존 명단을 유지하면서 같은 학번은 수정하고 새 학번은 추가합니다.</p>
       </div>
-      <a class="btn ghost small" href="/static/users_template_v46.csv" download>CSV 예시 다운로드</a>
+      <a class="btn ghost small" href="/static/students_template.csv" download="lissurary-students-example.csv">CSV 예시 다운로드</a>
     </div>
     <form id="importForm" class="roster-import-form">
       <input type="file" name="file" accept=".csv" required>
@@ -89,6 +97,7 @@
     <p class="muted roster-note">학생을 근로 대상에서 제외할 때는 삭제 대신 <strong>비활성</strong>으로 변경하세요. 기존 제출기록은 보존되고 로그인·자동배정에서만 제외됩니다.</p>
   </section>
 
+  {% if test_tools_enabled %}
   <details class="card demo-tools">
     <summary>테스트용 도구 · 40명 더미데이터</summary>
     <div class="demo-action-inner">
@@ -96,6 +105,7 @@
       <button id="generateDummyButton" class="btn ghost" type="button">40명 더미데이터 생성</button>
     </div>
   </details>
+  {% endif %}
 
   <section class="card table-card">
     <div class="result-title">
@@ -108,6 +118,36 @@
       </table>
     </div>
   </section>
+
+  <details class="card danger-zone" id="dangerZone">
+    <summary><span class="danger-zone-title">데이터 백업 및 초기화</span></summary>
+    <p class="muted danger-zone-lead">초기화는 되돌릴 수 없습니다. 학생 입력이 잠겨 있을 때만 실행되며, 근로 모드·입력기간·데스크 설정 같은 시스템 설정은 유지됩니다.</p>
+    <div id="resetStatus" class="reset-status">상태를 불러오는 중입니다.</div>
+    <p id="resetAccessNotice" class="alert error reset-access-notice" hidden>학생 입력이 열려 있어 초기화할 수 없습니다. 위 "학생 입력 상태"를 잠금으로 저장한 뒤 다시 시도하세요.</p>
+    <div class="reset-grid">
+      <div class="reset-box">
+        <h3>백업 파일 받기</h3>
+        <p class="muted">학생 명단, 학생별 최신 스케줄, 최신 배정 결과를 JSON 파일로 내려받습니다. 받은 뒤 <span id="resetBackupMinutes">10</span>분 동안 전체 초기화를 할 수 있습니다.</p>
+        <button id="resetBackupButton" class="btn secondary" type="button">백업 파일 받기</button>
+        <p id="resetBackupState" class="reset-note"></p>
+      </div>
+      <div class="reset-box">
+        <h3>스케줄만 초기화</h3>
+        <p class="muted">모든 학생의 저장된 스케줄(임시저장 포함)과 배정 결과를 지웁니다. 학생 명단과 변경 이력은 남습니다.</p>
+        <p class="reset-confirm-hint">실행하려면 아래 칸에 <code>스케줄 초기화</code>를 그대로 입력하세요.</p>
+        <input id="resetSchedulesConfirm" type="text" autocomplete="off" placeholder="스케줄 초기화" aria-label="확인 문구 스케줄 초기화 입력">
+        <button id="resetSchedulesButton" class="btn danger-outline" type="button" disabled>스케줄만 초기화</button>
+      </div>
+      <div class="reset-box">
+        <h3>전체 초기화</h3>
+        <p class="muted">학생 명단, 스케줄, 변경 이력, 배정 결과를 모두 지웁니다. 먼저 백업 파일을 받아야 합니다.</p>
+        <p class="reset-confirm-hint">실행하려면 아래 칸에 <code>전체 초기화</code>를 그대로 입력하세요.</p>
+        <input id="resetAllConfirm" type="text" autocomplete="off" placeholder="전체 초기화" aria-label="확인 문구 전체 초기화 입력">
+        <button id="resetAllButton" class="btn danger" type="button" disabled>전체 초기화</button>
+        <p id="resetAllState" class="reset-note"></p>
+      </div>
+    </div>
+  </details>
 </section>
 
 <section id="tab-schedules" class="admin-tab-panel">
@@ -240,8 +280,9 @@ window.ADMIN_SCHEDULE_CONFIG = {
   statusMeta: {{ status_meta | tojson }},
   termMode: {{ term_mode | tojson }},
   termModeLabels: {{ term_mode_labels | tojson }},
-  termModeActiveHours: {{ term_mode_active_hours | tojson }}
+  termModeActiveHours: {{ term_mode_active_hours | tojson }},
+  accessModeLabels: {{ access_mode_labels | tojson }}
 };
 </script>
-<script src="/static/admin.js?v=49"></script>
+<script src="/static/admin.js?v=53"></script>
 {% endblock %}

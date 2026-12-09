@@ -62,6 +62,7 @@
 | `ADMINS_CSV_PATH` | 관리자 CSV 파일 경로를 명시적으로 지정(선택) | (비움) |
 | `ADMIN_ID`/`ADMIN_PASSWORD`, `ADMIN2_ID`/`ADMIN2_PASSWORD` | 관리자 로그인 **fallback** 계정(admins.csv를 쓸 수 없을 때만 사용) | 기본값 없음(빈 문자열) — 설정하지 않으면 fallback 로그인 자체가 불가능 |
 | `COOKIE_SECURE` | HTTPS 전용 쿠키 여부 | `false`(로컬) / `true`(운영) |
+| `ENABLE_TEST_TOOLS` | 관리자 화면의 "40명 더미데이터" 점검 도구 표시 여부. 누르면 활성 명단이 더미학생으로 바뀌므로 운영에서는 설정하지 않음 | `false`(미설정) — 로컬 점검 시에만 `true` |
 
 - 실값 파일 `.env`는 `.gitignore` 처리, `.env.example`만 커밋
 - **관리자 CSV 파일 경로는 우선순위대로 해석**: ①`ADMINS_CSV_PATH` 환경변수 ②`/etc/secrets/admins.csv`(존재하면 자동 사용 — Render Secret File 경로) ③로컬 `data/admins.csv`. 파일 형식은 `user_id,password,active` 열, 개수 제한 없음. 로그인마다 파일을 다시 읽으므로 서버 재시작 없이 계정 추가/변경/비활성화가 즉시 반영됨. 평문 비밀번호를 담고 있어 `.gitignore` 대상이며 공개 저장소에 절대 커밋하지 않는다(9번/10번 참고). **운영(Render)에서는 로컬 CSV 대신 Secret File을 사용**하는 것이 원칙

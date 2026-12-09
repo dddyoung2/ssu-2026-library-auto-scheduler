@@ -45,6 +45,12 @@ RESET_CONFIRM_TEXTS = {RESET_KIND_SCHEDULES: "스케줄 초기화", RESET_KIND_A
 RESET_KIND_LABELS = {RESET_KIND_SCHEDULES: "스케줄만 초기화", RESET_KIND_ALL: "학생+스케줄 초기화"}
 RESET_BACKUP_VALID_MINUTES = 10
 
+# 학생 입력 상태(docs/spec.md 3.2). 기간 날짜는 상태와 별개로 보관해, 잠금·상시 열림으로 바꿔도 지워지지 않는다.
+ACCESS_MODE_ALWAYS = "always"
+ACCESS_MODE_WINDOW = "window"
+ACCESS_MODE_LOCKED = "locked"
+ACCESS_MODE_LABELS = {ACCESS_MODE_ALWAYS: "상시 열림", ACCESS_MODE_WINDOW: "기간 지정", ACCESS_MODE_LOCKED: "잠금"}
+
 
 def normalize_term_mode(mode: str | None) -> str:
     """저장된 적 없거나 알 수 없는 값이면 학기로 간주한다."""
@@ -106,3 +112,5 @@ elif DATABASE_URL.startswith("postgresql://") and "+psycopg" not in DATABASE_URL
 
 SESSION_SECRET = os.getenv("SESSION_SECRET", "local-development-secret-change-me")
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
+# 40명 더미데이터 같은 점검용 도구. 누르면 활성 명단이 더미학생으로 바뀌므로 운영(Render)에서는 켜지 않는다.
+ENABLE_TEST_TOOLS = os.getenv("ENABLE_TEST_TOOLS", "false").lower() == "true"
