@@ -537,16 +537,3 @@ def build_desk_from_full(
         "student_summary": student_summary,
         "summary": summary,
     }
-
-
-# v4.2 호환용: 기존 한 번에 생성 엔드포인트가 호출되어도 기본 데모 설정으로 동작한다.
-def build_demo_schedules(students: list[dict], *, mode: str = DEFAULT_TERM_MODE) -> dict:
-    full = build_full_demo(students, min_staff=5, mode=mode)
-    return build_desk_from_full(
-        students,
-        full,
-        weekly_max_a=8,
-        weekly_max_b=4,
-        daily_max=2,
-        two_person_slots=[],
-    )

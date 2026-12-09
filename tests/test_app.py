@@ -1001,9 +1001,8 @@ def test_schedule_generation_is_blocked_while_student_input_is_open():
         for url, payload in [
             ("/api/admin/demo/generate-full", {"min_staff": 5}),
             ("/api/admin/demo/generate-desk", desk_payload),
-            ("/api/admin/demo/generate-schedules", None),
         ]:
-            blocked = client.post(url, json=payload) if payload is not None else client.post(url)
+            blocked = client.post(url, json=payload)
             assert blocked.status_code == 409, url
             assert "잠금" in blocked.json()["detail"]
         assert client.get("/api/admin/demo/latest").json()["run"] is None
@@ -1024,3 +1023,11 @@ def test_schedules_tab_has_generation_lock_notice():
         login_admin(client)
         page = client.get("/admin").text
         assert 'id="generateLockNotice"' in page
+
+
+def test_legacy_one_shot_generate_endpoint_is_removed():
+    reset_db()
+    with TestClient(app) as client:
+        login_admin(client)
+        # 예전 v4.2 "한 번에 생성" 주소. 화면은 전체(generate-full) → 데스크(generate-desk) 두 단계만 쓴다.
+        assert client.post("/api/admin/demo/generate-schedules").status_code in (404, 405)
