@@ -21,3 +21,6 @@ os.environ["ADMIN_ID"] = "admin01"
 os.environ["ADMIN_PASSWORD"] = "Admin1234!"
 os.environ["ADMIN2_ID"] = "admin02"
 os.environ["ADMIN2_PASSWORD"] = "Admin2345!"
+
+# 더미데이터 생성 같은 테스트용 도구는 운영에서 꺼 두지만, 테스트는 이 도구로 명단을 만든다.
+os.environ["ENABLE_TEST_TOOLS"] = "true"

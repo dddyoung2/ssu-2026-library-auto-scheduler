@@ -170,6 +170,8 @@ def test_dummy_full_schedule_preserves_first_choice_targets_and_desk_settings():
         excel = client.get("/api/admin/demo/export.xlsx")
         assert excel.status_code == 200
         assert len(excel.content) > 1000
+        disposition = excel.headers["content-disposition"]
+        assert "lissurary-schedule-" in disposition and "demo" not in disposition
 
 
 def test_admin_page_has_no_submission_csv_button_and_empty_message_has_no_active_word():
@@ -373,8 +375,8 @@ def test_mode_change_requires_locked_input_and_confirmation_then_clears_only_sch
         client.post("/logout")
 
         login_admin(client)
-        # 입력이 열려 있으면 모드를 바꿀 수 없다.
-        opened = client.put("/api/admin/student-access", json={**PAST_WINDOW, "term_mode": "vacation", "confirm_mode_change": True})
+        # 지금 열려 있고 저장 후에도 열려 있으면(상시 열림 유지) 모드를 바꿀 수 없다.
+        opened = client.put("/api/admin/student-access", json={"access_mode": "always", "term_mode": "vacation", "confirm_mode_change": True})
         assert opened.status_code == 409
         assert client.get("/api/admin/student-access").json()["term_mode"] == "semester"
 
@@ -822,3 +824,137 @@ def test_full_reset_blocked_while_open_and_after_backup_expires():
     else:
         raise AssertionError("만료된 백업으로 전체 초기화가 실행되었습니다.")
     assert table_counts()["students"] == 2
+
+
+# ---- 2차 MVP: 입력 상태 3칸(상시 열림/기간 지정/잠금) + 저장 1개 ----
+
+OPEN_WINDOW = {"start_at": "2020-01-01T09:00", "end_at": "2099-01-01T09:00"}
+FUTURE_WINDOW = {"start_at": "2099-01-01T09:00", "end_at": "2099-01-02T09:00"}
+
+
+def test_access_mode_switch_keeps_saved_dates():
+    reset_db()
+    with TestClient(app) as client:
+        login_admin(client)
+        initial = client.get("/api/admin/student-access").json()
+        assert initial["access_mode"] == "always" and initial["is_open"] is True and initial["configured"] is False
+
+        window = client.put("/api/admin/student-access", json={"access_mode": "window", **FUTURE_WINDOW})
+        assert window.status_code == 200
+        assert window.json()["access_mode"] == "window" and window.json()["is_open"] is False
+
+        # 잠금·상시 열림으로 바꿀 때 날짜를 보내지 않아도 되고, 보관된 날짜는 지워지지 않는다.
+        locked = client.put("/api/admin/student-access", json={"access_mode": "locked"})
+        assert locked.status_code == 200
+        assert locked.json()["access_mode"] == "locked" and locked.json()["manual_lock"] is True
+        assert locked.json()["start_at"] == FUTURE_WINDOW["start_at"]
+        always = client.put("/api/admin/student-access", json={"access_mode": "always"})
+        assert always.json()["is_open"] is True and always.json()["configured"] is False
+        assert always.json()["end_at"] == FUTURE_WINDOW["end_at"]
+
+        # 기간 지정은 날짜가 둘 다 있어야 한다.
+        missing = client.put("/api/admin/student-access", json={"access_mode": "window", "start_at": "2099-01-01T09:00"})
+        assert missing.status_code == 422
+        bad_order = client.put("/api/admin/student-access", json={"access_mode": "window", "start_at": "2099-01-02T09:00", "end_at": "2099-01-01T09:00"})
+        assert bad_order.status_code == 422
+
+        # 예전 버튼용 API(즉시 잠금 / 기간 해제)도 날짜를 지우지 않는다.
+        assert client.post("/api/admin/student-access/lock").json()["access_mode"] == "locked"
+        cleared = client.delete("/api/admin/student-access").json()
+        assert cleared["access_mode"] == "always" and cleared["start_at"] == FUTURE_WINDOW["start_at"]
+
+
+def test_mode_change_blocked_only_when_open_before_and_after_save():
+    reset_db()
+    with TestClient(app) as client:
+        login_admin(client)
+        # 상시 열림 → 상시 열림: 막힘
+        blocked = client.put("/api/admin/student-access", json={"access_mode": "always", "term_mode": "vacation", "confirm_mode_change": True})
+        assert blocked.status_code == 409
+        # 상시 열림 → 지금이 포함된 기간: 막힘
+        blocked_window = client.put("/api/admin/student-access", json={"access_mode": "window", **OPEN_WINDOW, "term_mode": "vacation", "confirm_mode_change": True})
+        assert blocked_window.status_code == 409
+        assert client.get("/api/admin/student-access").json()["access_mode"] == "always"
+
+        # 상시 열림 → 잠금 + 방학: 한 번 저장으로 잠그고 모드를 바꾼다.
+        locked = client.put("/api/admin/student-access", json={"access_mode": "locked", "term_mode": "vacation", "confirm_mode_change": True})
+        assert locked.status_code == 200, locked.text
+        body = locked.json()
+        assert body["mode_changed"] is True and body["term_mode"] == "vacation"
+        assert body["access_mode"] == "locked" and body["is_open"] is False
+
+        # 잠금 → 상시 열림 + 학기: 저장 전이 닫혀 있으므로 허용(모드를 바꾼 뒤 연다).
+        reopened = client.put("/api/admin/student-access", json={"access_mode": "always", "term_mode": "semester", "confirm_mode_change": True})
+        assert reopened.status_code == 200, reopened.text
+        assert reopened.json()["term_mode"] == "semester" and reopened.json()["is_open"] is True
+
+        # 열린 기간 → 아직 시작 전인 기간 + 방학: 저장 후 닫히므로 허용.
+        assert client.put("/api/admin/student-access", json={"access_mode": "window", **OPEN_WINDOW}).json()["is_open"] is True
+        future = client.put("/api/admin/student-access", json={"access_mode": "window", **FUTURE_WINDOW, "term_mode": "vacation", "confirm_mode_change": True})
+        assert future.status_code == 200, future.text
+        assert future.json()["term_mode"] == "vacation" and future.json()["is_open"] is False
+
+
+def test_access_mode_is_derived_for_databases_saved_before_the_mode_key():
+    reset_db()
+    from app.database import ACCESS_MANUAL_LOCK_KEY, ACCESS_END_KEY, ACCESS_START_KEY, SessionLocal, _set_setting, student_access_status
+    with SessionLocal() as session:
+        _set_setting(session, ACCESS_START_KEY, "2099-01-01T00:00:00+00:00")
+        _set_setting(session, ACCESS_END_KEY, "2099-01-02T00:00:00+00:00")
+        _set_setting(session, ACCESS_MANUAL_LOCK_KEY, "1")
+        session.commit()
+    assert student_access_status()["access_mode"] == "locked"
+    with SessionLocal() as session:
+        _set_setting(session, ACCESS_MANUAL_LOCK_KEY, "0")
+        session.commit()
+    status = student_access_status()
+    assert status["access_mode"] == "window" and status["reason"] == "not_started"
+
+
+def test_admin_page_has_access_mode_segment_single_save_and_danger_zone():
+    reset_db()
+    with TestClient(app) as client:
+        login_admin(client)
+        page = client.get("/admin").text
+        assert 'id="accessModeSegment"' in page
+        for key, label in [("always", "상시 열림"), ("window", "기간 지정"), ("locked", "잠금")]:
+            assert f'data-access-mode="{key}"' in page and label in page
+        assert 'id="saveAccessButton"' in page
+        assert "lockStudentAccessButton" not in page and "clearAccessWindowButton" not in page
+        assert 'id="dangerZone"' in page
+        for element_id in ["resetBackupButton", "resetSchedulesConfirm", "resetSchedulesButton", "resetAllConfirm", "resetAllButton"]:
+            assert f'id="{element_id}"' in page
+        assert "accessModeLabels:" in page
+
+
+def test_screens_have_no_developer_or_demo_wording():
+    reset_db()
+    with TestClient(app) as client:
+        login_page = client.get("/").text
+        assert "개발 담당자" not in login_page
+        assert "관리자 전용" in login_page
+        login_admin(client)
+        page = client.get("/admin").text
+        assert "최초 배포" not in page
+        assert "users_template_v46" not in page
+        assert 'href="/static/students_template.csv"' in page
+        assert client.get("/static/students_template.csv").status_code == 200
+        no_run = client.get("/api/admin/demo/export.xlsx")
+        assert no_run.status_code == 404
+        assert "데모" not in no_run.json()["detail"]
+
+
+def test_dummy_tool_is_hidden_and_blocked_when_test_tools_are_off(monkeypatch):
+    import app.main as main_module
+
+    reset_db()
+    with TestClient(app) as client:
+        login_admin(client)
+        assert 'id="generateDummyButton"' in client.get("/admin").text
+
+        monkeypatch.setattr(main_module, "ENABLE_TEST_TOOLS", False)
+        page = client.get("/admin").text
+        assert 'id="generateDummyButton"' not in page and "더미데이터" not in page
+        blocked = client.post("/api/admin/demo/generate-students")
+        assert blocked.status_code == 404
+        assert client.get("/api/admin/students").json()["students"] == []

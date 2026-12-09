@@ -12,6 +12,10 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 from sqlalchemy.pool import StaticPool
 
 from app.config import (
+    ACCESS_MODE_ALWAYS,
+    ACCESS_MODE_LABELS,
+    ACCESS_MODE_LOCKED,
+    ACCESS_MODE_WINDOW,
     DATABASE_URL,
     DAYS,
     DEFAULT_TERM_MODE,
@@ -112,6 +116,8 @@ SEOUL_TZ = ZoneInfo("Asia/Seoul")
 ACCESS_START_KEY = "student_access_start_utc"
 ACCESS_END_KEY = "student_access_end_utc"
 ACCESS_MANUAL_LOCK_KEY = "student_access_manual_lock"
+# 없으면(이전 버전 DB) manual_lock·기간 설정으로 상태를 추정한다. manual_lock 값도 계속 같이 맞춰 둔다.
+ACCESS_MODE_KEY = "student_access_mode"
 TERM_MODE_KEY = "term_mode"
 TERM_MODE_CHANGED_AT_KEY = "term_mode_changed_at"
 # 관리자 초기화 기록(docs/spec.md 5.8). 마지막 백업 기록은 전체 초기화 1회에 소모된다.
@@ -187,79 +193,112 @@ def _local_input_value(value: str) -> str:
     return dt.astimezone(SEOUL_TZ).strftime("%Y-%m-%dT%H:%M")
 
 
-def student_access_status(now: datetime | None = None) -> dict:
+def _access_mode(session) -> str:
+    stored = _setting_value(session, ACCESS_MODE_KEY)
+    if stored in ACCESS_MODE_LABELS:
+        return stored
+    if _setting_value(session, ACCESS_MANUAL_LOCK_KEY) == "1":
+        return ACCESS_MODE_LOCKED
+    if _setting_value(session, ACCESS_START_KEY) and _setting_value(session, ACCESS_END_KEY):
+        return ACCESS_MODE_WINDOW
+    return ACCESS_MODE_ALWAYS
+
+
+def _stored_utc(text_value: str) -> datetime | None:
+    if not text_value:
+        return None
+    value = datetime.fromisoformat(text_value)
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _evaluate_access(mode: str, start: datetime | None, end: datetime | None, now_utc: datetime) -> tuple[bool, str, str]:
+    """입력 상태와 기간으로 (열림 여부, 사유, 안내 문구)를 계산한다. 저장 전에 "저장 후 상태"를 미리 볼 때도 쓴다."""
+    if mode == ACCESS_MODE_LOCKED:
+        return False, "manual_lock", "관리자가 학생 시간표 입력을 잠갔습니다. 수정이 필요한 경우 담당자에게 문의해 주세요."
+    if mode == ACCESS_MODE_WINDOW and start and end:
+        if now_utc < start:
+            return False, "not_started", f"학생 시간표 입력은 {start.astimezone(SEOUL_TZ).strftime('%m월 %d일 %H:%M')}부터 가능합니다."
+        if now_utc > end:
+            return False, "ended", "학생 시간표 입력 기간이 종료되었습니다. 수정이 필요한 경우 담당자에게 문의해 주세요."
+        return True, "within_window", "학생 시간표를 작성·수정할 수 있습니다."
+    return True, "always_open", "학생 시간표를 작성·수정할 수 있습니다."
+
+
+def _as_utc(now: datetime | None) -> datetime:
     now_utc = now or utcnow()
-    if now_utc.tzinfo is None:
-        now_utc = now_utc.replace(tzinfo=timezone.utc)
-    else:
-        now_utc = now_utc.astimezone(timezone.utc)
+    return now_utc.replace(tzinfo=timezone.utc) if now_utc.tzinfo is None else now_utc.astimezone(timezone.utc)
+
+
+def student_access_status(now: datetime | None = None) -> dict:
+    now_utc = _as_utc(now)
     with SessionLocal() as session:
+        mode = _access_mode(session)
         start_text = _setting_value(session, ACCESS_START_KEY)
         end_text = _setting_value(session, ACCESS_END_KEY)
-        manual_lock = _setting_value(session, ACCESS_MANUAL_LOCK_KEY) == "1"
         term_mode = _term_mode(session)
         term_mode_changed_at = _setting_value(session, TERM_MODE_CHANGED_AT_KEY)
 
-    start = datetime.fromisoformat(start_text) if start_text else None
-    end = datetime.fromisoformat(end_text) if end_text else None
-    if start and start.tzinfo is None:
-        start = start.replace(tzinfo=timezone.utc)
-    if end and end.tzinfo is None:
-        end = end.replace(tzinfo=timezone.utc)
-
-    if manual_lock:
-        is_open, reason = False, "manual_lock"
-        message = "관리자가 학생 시간표 입력을 잠갔습니다. 수정이 필요한 경우 담당자에게 문의해 주세요."
-    elif start and end and now_utc < start:
-        is_open, reason = False, "not_started"
-        message = f"학생 시간표 입력은 {start.astimezone(SEOUL_TZ).strftime('%m월 %d일 %H:%M')}부터 가능합니다."
-    elif start and end and now_utc > end:
-        is_open, reason = False, "ended"
-        message = "학생 시간표 입력 기간이 종료되었습니다. 수정이 필요한 경우 담당자에게 문의해 주세요."
-    else:
-        is_open, reason = True, "within_window" if start and end else "not_configured"
-        message = "학생 시간표를 작성·수정할 수 있습니다."
+    start, end = _stored_utc(start_text), _stored_utc(end_text)
+    if mode == ACCESS_MODE_WINDOW and not (start and end):
+        mode = ACCESS_MODE_ALWAYS
+    is_open, reason, message = _evaluate_access(mode, start, end, now_utc)
 
     return {
         "is_open": is_open,
         "reason": reason,
         "message": message,
+        "access_mode": mode,
+        "access_mode_label": ACCESS_MODE_LABELS[mode],
+        # 기간 날짜는 상태와 무관하게 보관된 값을 돌려준다(기간 지정으로 돌아올 때 다시 채우기 위함).
         "start_at": _local_input_value(start_text),
         "end_at": _local_input_value(end_text),
-        "manual_lock": manual_lock,
-        "configured": bool(start and end),
+        "manual_lock": mode == ACCESS_MODE_LOCKED,
+        "configured": mode == ACCESS_MODE_WINDOW,
         "term_mode": term_mode,
         "term_mode_label": TERM_MODE_LABELS[term_mode],
         "term_mode_changed_at": term_mode_changed_at or None,
     }
 
 
-def set_student_access_window(
-    start_at: str,
-    end_at: str,
+def set_student_access(
+    access_mode: str | None,
+    start_at: str = "",
+    end_at: str = "",
     term_mode: str | None = None,
     *,
     confirm_mode_change: bool = False,
+    now: datetime | None = None,
 ) -> dict:
-    """입력기간을 저장한다. term_mode가 현재 모드와 다르면 모드 저장 + 스케줄만 초기화를 한 트랜잭션으로 처리한다.
+    """학생 입력 상태·기간·근로 모드를 한 번에 저장한다(docs/spec.md 3.2, 5.2).
 
-    term_mode를 생략하면 현재 모드를 유지한다(기존 화면 호환).
+    - access_mode 생략 시 기간 지정으로 본다(예전 화면·API 호환).
+    - 기간 지정은 시작·마감이 모두 필요하다. 다른 상태에서는 날짜를 보냈을 때만 보관값을 바꾼다.
+    - 근로 모드 변경은 "저장 전"과 "저장 후"가 모두 열림일 때만 막는다. 잠금을 함께 저장하면 잠근 뒤 모드를 바꾼다.
+      모드가 바뀌면 스케줄만 초기화가 같은 트랜잭션에서 실행된다.
     """
-    start = _parse_local_datetime(start_at)
-    end = _parse_local_datetime(end_at)
-    if end <= start:
-        raise ValueError("마감 시간은 시작 시간보다 뒤여야 합니다.")
+    mode = access_mode or ACCESS_MODE_WINDOW
+    if mode not in ACCESS_MODE_LABELS:
+        raise ValueError("입력 상태는 상시 열림, 기간 지정, 잠금 중 하나여야 합니다.")
     if term_mode is not None and term_mode not in TERM_MODE_LABELS:
         raise ValueError("근로 모드는 학기 또는 방학만 선택할 수 있습니다.")
+    start_at, end_at = (start_at or "").strip(), (end_at or "").strip()
+    new_start = new_end = None
+    if mode == ACCESS_MODE_WINDOW and not (start_at and end_at):
+        raise ValueError("기간 지정은 입력 시작과 마감 시간을 모두 입력해야 합니다.")
+    if start_at and end_at:
+        new_start, new_end = _parse_local_datetime(start_at), _parse_local_datetime(end_at)
+        if new_end <= new_start:
+            raise ValueError("마감 시간은 시작 시간보다 뒤여야 합니다.")
 
-    # 모드 변경 가능 여부는 저장 "전" 상태로 판단한다. 저장할 새 기간이 바로 열리는 기간이어도 상관없다.
-    before = student_access_status()
+    now_utc = _as_utc(now)
+    before = student_access_status(now_utc)
     current_mode = before["term_mode"]
     mode_changed = term_mode is not None and term_mode != current_mode
-    if mode_changed and before["is_open"]:
+    after_open, _, _ = _evaluate_access(mode, new_start, new_end, now_utc)
+    if mode_changed and before["is_open"] and after_open:
         raise AccessConflictError(
             "학생 입력이 열려 있는 동안에는 근로 모드를 바꿀 수 없습니다. "
-            "먼저 '지금 학생 로그인 잠금'으로 잠근 뒤 변경해 주세요."
+            "입력 상태를 '잠금'으로 함께 바꾸거나 지금이 포함되지 않는 기간을 지정해 주세요."
         )
 
     cleared = 0
@@ -271,31 +310,48 @@ def set_student_access_window(
                     f"{TERM_MODE_LABELS[current_mode]} → {TERM_MODE_LABELS[term_mode]}{'으로' if term_mode == 'vacation' else '로'} 바뀌면 "
                     f"제출된 스케줄 {pending}건이 초기화됩니다. 확인 후 다시 저장해 주세요."
                 )
+        # 입력 상태를 먼저 반영하고(잠금이면 먼저 잠근 뒤) 모드를 바꾼다. 모두 한 트랜잭션이다.
+        _set_setting(session, ACCESS_MODE_KEY, mode)
+        _set_setting(session, ACCESS_MANUAL_LOCK_KEY, "1" if mode == ACCESS_MODE_LOCKED else "0")
+        if new_start and new_end:
+            _set_setting(session, ACCESS_START_KEY, new_start.isoformat())
+            _set_setting(session, ACCESS_END_KEY, new_end.isoformat())
+        if mode_changed:
             # 두 모드는 운영 칸이 달라 기존 제출을 그대로 쓸 수 없으므로 스케줄만 초기화한다(docs/spec.md 5.2).
             cleared = _clear_schedules(session)
             _set_setting(session, TERM_MODE_KEY, term_mode)
             _set_setting(session, TERM_MODE_CHANGED_AT_KEY, utcnow().isoformat())
-        _set_setting(session, ACCESS_START_KEY, start.isoformat())
-        _set_setting(session, ACCESS_END_KEY, end.isoformat())
-        _set_setting(session, ACCESS_MANUAL_LOCK_KEY, "0")
         session.commit()
     return {**student_access_status(), "mode_changed": mode_changed, "cleared_schedule_count": cleared}
 
 
-def lock_student_access() -> dict:
+def set_student_access_window(
+    start_at: str,
+    end_at: str,
+    term_mode: str | None = None,
+    *,
+    confirm_mode_change: bool = False,
+) -> dict:
+    """예전 호출 호환: 기간 지정으로 저장한다."""
+    return set_student_access(ACCESS_MODE_WINDOW, start_at, end_at, term_mode, confirm_mode_change=confirm_mode_change)
+
+
+def _set_access_mode_only(mode: str) -> dict:
     with SessionLocal() as session:
-        _set_setting(session, ACCESS_MANUAL_LOCK_KEY, "1")
+        _set_setting(session, ACCESS_MODE_KEY, mode)
+        _set_setting(session, ACCESS_MANUAL_LOCK_KEY, "1" if mode == ACCESS_MODE_LOCKED else "0")
         session.commit()
     return student_access_status()
+
+
+def lock_student_access() -> dict:
+    """즉시 잠금. 보관된 기간 날짜는 지우지 않는다."""
+    return _set_access_mode_only(ACCESS_MODE_LOCKED)
 
 
 def clear_student_access_window() -> dict:
-    with SessionLocal() as session:
-        _set_setting(session, ACCESS_START_KEY, "")
-        _set_setting(session, ACCESS_END_KEY, "")
-        _set_setting(session, ACCESS_MANUAL_LOCK_KEY, "0")
-        session.commit()
-    return student_access_status()
+    """상시 열림으로 전환. 보관된 기간 날짜는 지우지 않는다(다시 기간 지정을 고르면 채워짐)."""
+    return _set_access_mode_only(ACCESS_MODE_ALWAYS)
 
 
 def ping_database() -> None:
@@ -791,7 +847,7 @@ def _backup_valid_until(session) -> datetime | None:
 
 
 def reset_status(now: datetime | None = None) -> dict:
-    """위험 구역 화면용: 현재 데이터 건수, 마지막 백업·초기화 기록, 전체 초기화 가능 여부."""
+    """데이터 백업 및 초기화 화면용: 현재 데이터 건수, 마지막 백업·초기화 기록, 전체 초기화 가능 여부."""
     now_utc = now or utcnow()
     with SessionLocal() as session:
         valid_until = _backup_valid_until(session)

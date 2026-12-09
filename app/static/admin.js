@@ -34,18 +34,68 @@
   // 한국어 조사: 방학'으로' / 학기'로'
   const termModeWithParticle = mode => `${termModeLabel(mode)}${mode === "vacation" ? "으로" : "로"}`;
 
+  // 학생 입력 상태(상시 열림/기간 지정/잠금). 화면에서 고른 값이며, 저장 전까지 서버 값(latestStudentAccess)과 다를 수 있다.
+  let pendingAccessMode = null;
+  const accessModeLabel = mode => cfg.accessModeLabels?.[mode] || mode;
+
+  // 저장하면 학생 입력이 열려 있게 되는지(서버 _evaluate_access와 같은 규칙). 기간 날짜가 비어 있으면 판단 불가 → 열림으로 본다.
+  function pendingAccessWouldBeOpen() {
+    if (pendingAccessMode === "locked") return false;
+    if (pendingAccessMode !== "window") return true;
+    const startAt = document.getElementById("studentAccessStart").value;
+    const endAt = document.getElementById("studentAccessEnd").value;
+    if (!startAt || !endAt) return true;
+    const now = Date.now();
+    return new Date(startAt).getTime() <= now && now <= new Date(endAt).getTime();
+  }
+
+  // 근로 모드는 "지금 열림"이고 "저장 후에도 열림"일 때만 바꿀 수 없다(docs/spec.md 5.2).
+  function termModeChangeBlocked() {
+    return Boolean(latestStudentAccess?.is_open) && pendingAccessWouldBeOpen();
+  }
+
+  function accessFormDirty() {
+    if (!latestStudentAccess) return false;
+    if (pendingTermMode !== currentTermMode) return true;
+    if (pendingAccessMode !== latestStudentAccess.access_mode) return true;
+    if (pendingAccessMode !== "window") return false;
+    return document.getElementById("studentAccessStart").value !== (latestStudentAccess.start_at || "")
+      || document.getElementById("studentAccessEnd").value !== (latestStudentAccess.end_at || "");
+  }
+
+  function renderAccessForm() {
+    document.querySelectorAll("#accessModeSegment button").forEach(button => {
+      const active = button.dataset.accessMode === pendingAccessMode;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-checked", active ? "true" : "false");
+    });
+    const fields = document.getElementById("accessWindowFields");
+    if (fields) fields.hidden = pendingAccessMode !== "window";
+    renderTermModeSegment();
+    const dirtyHint = document.getElementById("accessDirtyHint");
+    if (dirtyHint) dirtyHint.hidden = !accessFormDirty();
+  }
+
   function renderTermModeSegment() {
+    const blocked = termModeChangeBlocked();
+    // 막힌 조합이 되면 고른 모드를 현재 모드로 되돌린다.
+    if (blocked) pendingTermMode = currentTermMode;
     document.querySelectorAll("#termModeSegment button").forEach(button => {
       const active = button.dataset.mode === pendingTermMode;
       button.classList.toggle("active", active);
       button.setAttribute("aria-checked", active ? "true" : "false");
+      button.disabled = blocked && !active;
     });
     const hint = document.getElementById("termModeHint");
     if (hint) {
       const changing = pendingTermMode !== currentTermMode;
-      hint.hidden = !changing;
-      hint.textContent = changing ? `저장 시 ${termModeWithParticle(pendingTermMode)} 변경` : "";
+      hint.hidden = !(changing || blocked);
+      hint.textContent = blocked
+        ? "학생 입력이 열려 있어 변경 불가 · 잠금을 함께 선택하면 바꿀 수 있습니다"
+        : (changing ? `저장 시 ${termModeWithParticle(pendingTermMode)} 변경(스케줄 초기화)` : "");
     }
+    const dirtyHint = document.getElementById("accessDirtyHint");
+    if (dirtyHint) dirtyHint.hidden = !accessFormDirty();
   }
 
   function applyTermMode(mode) {
@@ -75,24 +125,32 @@
   }
 
   function renderStudentAccess(access) {
+    // 관리자가 고르는 중인(저장 전) 입력 상태·날짜는 팝업 열기 등으로 다시 그려도 덮어쓰지 않는다.
+    const keepForm = accessFormDirty();
     latestStudentAccess = access;
     if (access.term_mode && access.term_mode !== currentTermMode) applyTermMode(access.term_mode);
     const badge = document.getElementById("studentAccessBadge");
     const desc = document.getElementById("studentAccessDescription");
     const start = document.getElementById("studentAccessStart");
     const end = document.getElementById("studentAccessEnd");
-    if (start && document.activeElement !== start) start.value = access.start_at || "";
-    if (end && document.activeElement !== end) end.value = access.end_at || "";
+    // 서버에 보관된 날짜는 상태와 무관하게 채운다(잠금·상시 열림에서 기간 지정으로 돌아와도 그대로).
+    if (!keepForm) {
+      if (start && document.activeElement !== start) start.value = access.start_at || "";
+      if (end && document.activeElement !== end) end.value = access.end_at || "";
+      if (access.access_mode) pendingAccessMode = access.access_mode;
+    }
     if (badge) {
       badge.className = `access-status-badge ${access.is_open ? "open" : "locked"}`;
       badge.textContent = access.is_open ? "학생 로그인 가능" : "학생 로그인 잠금";
     }
     if (desc) {
-      const range = access.configured && access.start_at && access.end_at
-        ? ` · ${access.start_at.replace("T", " ")} ~ ${access.end_at.replace("T", " ")}`
-        : " · 입력기간 미설정(상시 허용)";
-      desc.textContent = `${access.message}${range}`;
+      const range = access.access_mode === "window" && access.start_at && access.end_at
+        ? ` (${access.start_at.replace("T", " ")} ~ ${access.end_at.replace("T", " ")})`
+        : "";
+      desc.textContent = `${access.access_mode_label || ""}${range} · ${access.message}`;
     }
+    renderAccessForm();
+    renderResetZone();
     const popupBadge = document.getElementById("studentScheduleAccessBadge");
     const editButton = document.getElementById("adminEditScheduleButton");
     const editNotice = document.getElementById("adminScheduleEditNotice");
@@ -453,7 +511,7 @@
 
   document.getElementById("termModeSegment").addEventListener("click", event => {
     const button = event.target.closest("button[data-mode]");
-    if (!button) return;
+    if (!button || button.disabled) return;
     pendingTermMode = button.dataset.mode;
     renderTermModeSegment();
   });
@@ -462,62 +520,197 @@
     renderTwoPersonGrid();
   });
 
-  document.getElementById("saveAccessWindowButton").addEventListener("click", async event => {
+  document.getElementById("accessModeSegment").addEventListener("click", event => {
+    const button = event.target.closest("button[data-access-mode]");
+    if (!button) return;
+    pendingAccessMode = button.dataset.accessMode;
+    renderAccessForm();
+  });
+  ["studentAccessStart", "studentAccessEnd"].forEach(id => {
+    document.getElementById(id).addEventListener("input", renderTermModeSegment);
+  });
+
+  document.getElementById("saveAccessButton").addEventListener("click", async event => {
+    if (!accessFormDirty()) { showToast("바뀐 내용이 없습니다."); return; }
+    const accessMode = pendingAccessMode;
     const startAt = document.getElementById("studentAccessStart").value;
     const endAt = document.getElementById("studentAccessEnd").value;
-    if (!startAt || !endAt) { showToast("입력 시작과 마감 시간을 모두 선택해 주세요.", true); return; }
+    if (accessMode === "window" && (!startAt || !endAt)) { showToast("기간 지정은 입력 시작과 마감 시간을 모두 선택해 주세요.", true); return; }
     const button = event.currentTarget;
     const nextMode = pendingTermMode;
     const modeChanging = nextMode !== currentTermMode;
+    const locking = accessMode === "locked" && latestStudentAccess?.access_mode !== "locked";
     button.disabled = true;
     try {
       if (modeChanging) {
-        // 확인창의 초기화 건수와 잠금 여부는 저장 직전 서버 상태로 판단한다.
+        // 확인창의 초기화 건수와 열림 여부는 저장 직전 서버 상태로 판단한다.
         const statusResponse = await fetch("/api/admin/student-access");
         const status = await statusResponse.json();
         if (!statusResponse.ok) throw new Error(status.detail);
-        if (status.is_open) {
-          showToast("학생 입력이 열려 있는 동안에는 근로 모드를 바꿀 수 없습니다. 먼저 '지금 학생 로그인 잠금'을 눌러 주세요.", true);
+        renderStudentAccess(status);
+        pendingAccessMode = accessMode;
+        if (status.is_open && pendingAccessWouldBeOpen()) {
+          renderAccessForm();
+          showToast("학생 입력이 열려 있는 동안에는 근로 모드를 바꿀 수 없습니다. 입력 상태를 '잠금'으로 함께 선택해 주세요.", true);
           return;
         }
-        const message = `${termModeLabel(currentTermMode)} → ${termModeWithParticle(nextMode)} 바뀝니다.\n`
+        const message = `${locking ? "학생 입력을 잠그고 " : ""}${termModeLabel(currentTermMode)} → ${termModeWithParticle(nextMode)} 바뀝니다.\n`
           + `저장된 스케줄 ${status.schedule_count ?? 0}건(임시저장·비활성 학생 포함)이 초기화됩니다(학생 명단·변경 이력은 유지).\n계속할까요?`;
         if (!confirm(message)) return;
+      } else if (locking && !confirm("학생 입력을 잠글까요? 이미 로그인한 학생도 다음 요청부터 더 이상 수정할 수 없습니다.")) {
+        return;
       }
       const response = await fetch("/api/admin/student-access", {
         method:"PUT", headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({start_at:startAt, end_at:endAt, term_mode:nextMode, confirm_mode_change:modeChanging})
+        body:JSON.stringify({access_mode:accessMode, start_at:startAt, end_at:endAt, term_mode:nextMode, confirm_mode_change:modeChanging})
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail);
+      if (data.mode_changed) applyTermMode(data.term_mode);
       renderStudentAccess(data);
+      const accessText = `${data.access_mode_label}(${data.is_open ? "학생 로그인 가능" : "학생 로그인 잠금"})`;
       if (data.mode_changed) {
-        applyTermMode(data.term_mode);
-        showToast(`근로 모드를 ${termModeWithParticle(data.term_mode)} 바꾸고 스케줄 ${data.cleared_schedule_count}건을 초기화했습니다.`);
+        showToast(`입력 상태를 ${accessText}으로 저장하고, 근로 모드를 ${termModeWithParticle(data.term_mode)} 바꿔 스케줄 ${data.cleared_schedule_count}건을 초기화했습니다.`);
         await loadStudents();
         await loadRun();
+        await loadResetStatus();
       } else {
-        showToast("학생 입력기간을 저장했습니다. 시작 전·마감 후에는 학생 로그인이 자동 잠금됩니다.");
+        showToast(`입력 상태를 ${accessText}으로 저장했습니다.`);
       }
-    } catch (error) { showToast(error.message || "입력기간 저장에 실패했습니다.", true); }
+    } catch (error) { showToast(error.message || "저장에 실패했습니다.", true); }
     finally { button.disabled = false; }
   });
 
-  document.getElementById("lockStudentAccessButton").addEventListener("click", async () => {
-    if (!confirm("지금 학생 로그인을 잠글까요? 이미 로그인한 학생도 다음 요청부터 더 이상 수정할 수 없습니다.")) return;
-    const response = await fetch("/api/admin/student-access/lock", {method:"POST"});
-    const data = await response.json();
-    if (!response.ok) { showToast(data.detail || "잠금에 실패했습니다.", true); return; }
-    renderStudentAccess(data); showToast("학생 로그인을 잠갔습니다.");
+  // --- 데이터 백업 및 초기화(docs/spec.md 5.8) ---------------------------
+  let latestResetStatus = null;
+  let resetCountdownTimer = null;
+  const formatSeoulTime = iso => iso
+    ? new Date(iso).toLocaleString("ko-KR", {timeZone:"Asia/Seoul", year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", second:"2-digit", hour12:false})
+    : "";
+
+  function backupSecondsLeft() {
+    if (!latestResetStatus?.backup_valid_until) return 0;
+    return Math.max(0, Math.floor((new Date(latestResetStatus.backup_valid_until).getTime() - Date.now()) / 1000));
+  }
+
+  function renderResetZone() {
+    const status = latestResetStatus;
+    const box = document.getElementById("resetStatus");
+    if (!status || !box) return;
+    const counts = status.counts || {};
+    const backupLine = status.last_backup_at
+      ? `${formatSeoulTime(status.last_backup_at)} · ${escapeHtml(status.last_backup_by || "")}`
+      : "없음";
+    const resetLine = status.last_reset_at
+      ? `${formatSeoulTime(status.last_reset_at)} · ${escapeHtml(status.last_reset_kind_label || "")} · ${escapeHtml(status.last_reset_by || "")}`
+      : "없음";
+    box.innerHTML = `<div><strong>현재 데이터</strong> · 학생 ${counts.students ?? 0}명 · 스케줄 ${counts.schedules ?? 0}건 · 변경 이력 ${(counts.schedule_revisions ?? 0) + (counts.schedule_audits ?? 0)}건 · 배정 결과 ${counts.schedule_runs ?? 0}건</div>`
+      + `<div><strong>마지막 백업</strong> · ${backupLine}</div>`
+      + `<div><strong>마지막 초기화</strong> · ${resetLine}</div>`;
+    document.getElementById("resetBackupMinutes").textContent = status.backup_valid_minutes ?? 10;
+
+    const accessOpen = Boolean(latestStudentAccess ? latestStudentAccess.is_open : status.student_access_open);
+    document.getElementById("resetAccessNotice").hidden = !accessOpen;
+
+    const secondsLeft = backupSecondsLeft();
+    const backupValid = secondsLeft > 0;
+    const backupState = document.getElementById("resetBackupState");
+    const allState = document.getElementById("resetAllState");
+    if (backupValid) {
+      const remain = `${Math.floor(secondsLeft / 60)}분 ${String(secondsLeft % 60).padStart(2, "0")}초`;
+      backupState.className = "reset-note ok";
+      backupState.textContent = `백업 유효 · 전체 초기화 가능 시간 ${remain} 남음`;
+      allState.className = "reset-note ok";
+      allState.textContent = `백업 확인됨 · ${remain} 안에 실행하세요.`;
+    } else {
+      backupState.className = "reset-note";
+      backupState.textContent = status.last_backup_at ? "백업 유효 시간이 지났습니다. 전체 초기화 전에 다시 받으세요." : "";
+      allState.className = "reset-note warn";
+      allState.textContent = "먼저 백업 파일을 받아야 실행할 수 있습니다.";
+    }
+    const texts = status.confirm_texts || {};
+    document.getElementById("resetSchedulesButton").disabled = accessOpen
+      || document.getElementById("resetSchedulesConfirm").value.trim() !== texts.schedules;
+    document.getElementById("resetAllButton").disabled = accessOpen || !backupValid
+      || document.getElementById("resetAllConfirm").value.trim() !== texts.all;
+
+    // 백업이 유효한 동안만 1초마다 남은 시간을 다시 그린다.
+    if (backupValid && !resetCountdownTimer) {
+      resetCountdownTimer = setInterval(() => {
+        if (backupSecondsLeft() <= 0) { clearInterval(resetCountdownTimer); resetCountdownTimer = null; }
+        renderResetZone();
+      }, 1000);
+    }
+  }
+
+  async function loadResetStatus() {
+    const response = await fetch("/api/admin/reset/status");
+    if (!response.ok) return;
+    latestResetStatus = await response.json();
+    renderResetZone();
+  }
+
+  // 펼칠 때마다 최신 건수·백업 상태를 다시 불러온다(다른 탭에서 바뀌었을 수 있음).
+  document.getElementById("dangerZone").addEventListener("toggle", event => {
+    if (event.currentTarget.open) loadResetStatus();
+  });
+  ["resetSchedulesConfirm", "resetAllConfirm"].forEach(id => {
+    document.getElementById(id).addEventListener("input", renderResetZone);
   });
 
-  document.getElementById("clearAccessWindowButton").addEventListener("click", async () => {
-    if (!confirm("입력기간 설정을 해제하면 학생 로그인이 상시 허용됩니다. 계속할까요?")) return;
-    const response = await fetch("/api/admin/student-access", {method:"DELETE"});
-    const data = await response.json();
-    if (!response.ok) { showToast(data.detail || "기간 설정 해제에 실패했습니다.", true); return; }
-    renderStudentAccess(data); showToast("입력기간 설정을 해제했습니다. 학생 로그인이 다시 허용됩니다.");
+  document.getElementById("resetBackupButton").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const response = await fetch("/api/admin/reset/backup", {method:"POST"});
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "백업 파일을 만들지 못했습니다.");
+      }
+      const blob = await response.blob();
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const filename = (disposition.match(/filename="([^"]+)"/) || [])[1] || "lissurary-backup.json";
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url; link.download = filename;
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`백업 파일(${filename})을 받았습니다.`);
+      await loadResetStatus();
+    } catch (error) { showToast(error.message, true); }
+    finally { button.disabled = false; }
   });
+
+  async function runReset(kind) {
+    const isAll = kind === "all";
+    const input = document.getElementById(isAll ? "resetAllConfirm" : "resetSchedulesConfirm");
+    const button = document.getElementById(isAll ? "resetAllButton" : "resetSchedulesButton");
+    const counts = latestResetStatus?.counts || {};
+    const message = isAll
+      ? `학생 ${counts.students ?? 0}명과 스케줄·변경 이력·배정 결과를 모두 지웁니다. 되돌릴 수 없습니다.\n계속할까요?`
+      : `저장된 스케줄 ${counts.schedules ?? 0}건과 배정 결과를 지웁니다(학생 명단·변경 이력은 유지). 되돌릴 수 없습니다.\n계속할까요?`;
+    if (!confirm(message)) return;
+    button.disabled = true;
+    try {
+      const response = await fetch(`/api/admin/reset/${isAll ? "all" : "schedules"}`, {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({confirm_text:input.value.trim()})
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "초기화에 실패했습니다.");
+      input.value = "";
+      latestResetStatus = data.status;
+      renderResetZone();
+      showToast(isAll ? "학생 명단과 스케줄을 모두 초기화했습니다." : "스케줄을 초기화했습니다. 학생 명단은 그대로입니다.");
+      await loadStudents();
+      await loadRun();
+    } catch (error) {
+      showToast(error.message, true);
+      await loadResetStatus();
+    }
+  }
+  document.getElementById("resetSchedulesButton").addEventListener("click", () => runReset("schedules"));
+  document.getElementById("resetAllButton").addEventListener("click", () => runReset("all"));
 
   document.getElementById("adminEditScheduleButton").addEventListener("click", startAdminScheduleEdit);
   document.getElementById("cancelAdminScheduleEdit").addEventListener("click", cancelAdminScheduleEdit);
@@ -576,7 +769,8 @@
     } else showToast(data.detail, true);
   });
 
-  document.getElementById("generateDummyButton").addEventListener("click", async event => {
+  // 테스트용 도구는 ENABLE_TEST_TOOLS가 켜진 환경에서만 화면에 있다.
+  document.getElementById("generateDummyButton")?.addEventListener("click", async event => {
     if (!confirm("현재 활성 명단을 테스트용 더미학생 40명으로 교체하고 가상 제출 데이터를 생성할까요? 실사용 중에는 사용하지 마세요.")) return;
     const button = event.currentTarget;
     button.disabled = true;
@@ -658,6 +852,7 @@
 
   renderTwoPersonGrid();
   loadStudentAccess();
+  loadResetStatus();
   loadStudents();
   loadRun();
 })();

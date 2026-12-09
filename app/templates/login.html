@@ -19,7 +19,7 @@
   </section>
   <section class="card subtle">
     <h2>관리자 로그인</h2>
-    <p class="muted">근로 담당자와 개발 담당자용 화면입니다.</p>
+    <p class="muted">도서관 근로 담당 관리자 전용입니다.</p>
     {% if admin_error %}<div class="alert error">{{ admin_error }}</div>{% endif %}
     <form method="post" action="/login/admin" class="form-stack">
       <label>관리자 아이디<input name="user_id" autocomplete="username" required></label>

@@ -20,12 +20,14 @@ from app.config import (
     APP_TITLE,
     COOKIE_SECURE,
     DAYS,
+    ENABLE_TEST_TOOLS,
     HOURS,
     MAX_CONSECUTIVE_AVAILABLE,
     SESSION_SECRET,
     STATIC_DIR,
     STATUS_META,
     TEMPLATES_DIR,
+    ACCESS_MODE_LABELS,
     TERM_MODE_ACTIVE_HOURS,
     TERM_MODE_LABELS,
     VACATION_MAX_WEEKLY_FIRST_CHOICE_HOURS,
@@ -56,7 +58,7 @@ from app.database import (
     schedule_count,
     schedule_generation_readiness,
     student_access_status,
-    set_student_access_window,
+    set_student_access,
     lock_student_access,
     clear_student_access_window,
     scheduler_students,
@@ -139,8 +141,10 @@ class DeskScheduleSettings(BaseModel):
 
 
 class StudentAccessWindowPayload(BaseModel):
-    start_at: str
-    end_at: str
+    # 생략하면 기간 지정(예전 화면 호환). 기간 지정일 때만 start_at/end_at이 필수다.
+    access_mode: Literal["always", "window", "locked"] | None = None
+    start_at: str = ""
+    end_at: str = ""
     # 생략하면 현재 근로 모드 유지. 바꾸려면 confirm_mode_change=true가 필요하다(스케줄만 초기화가 함께 실행됨).
     term_mode: Literal["semester", "vacation"] | None = None
     confirm_mode_change: bool = False
@@ -347,6 +351,8 @@ def admin_page(request: Request):
             "term_mode_labels": TERM_MODE_LABELS,
             # 데스크 2인 설정 그리드가 모드 변경 직후에도 운영 칸을 다시 그릴 수 있도록 두 모드 모두 넘긴다.
             "term_mode_active_hours": TERM_MODE_ACTIVE_HOURS,
+            "access_mode_labels": ACCESS_MODE_LABELS,
+            "test_tools_enabled": ENABLE_TEST_TOOLS,
             "admin_id": request.session.get("admin_id", "관리자"),
             "status_meta": STATUS_META,
         },
@@ -372,7 +378,8 @@ def api_admin_student_access(request: Request):
 def api_admin_set_student_access(request: Request, payload: StudentAccessWindowPayload):
     require_admin(request)
     try:
-        return set_student_access_window(
+        return set_student_access(
+            payload.access_mode,
             payload.start_at,
             payload.end_at,
             payload.term_mode,
@@ -565,6 +572,8 @@ async def api_import_users(
 @app.post("/api/admin/demo/generate-students")
 def api_generate_dummy_students(request: Request):
     require_admin(request)
+    if not ENABLE_TEST_TOOLS:
+        raise HTTPException(status_code=404, detail="테스트용 도구가 꺼져 있습니다.")
     try:
         count = generate_dummy_students(40)
     except ValueError as exc:
@@ -643,12 +652,12 @@ def api_export_demo_excel(request: Request):
     require_admin(request)
     run = latest_schedule_run()
     if run is None:
-        raise HTTPException(status_code=404, detail="먼저 데모 시간표를 생성해 주세요.")
+        raise HTTPException(status_code=404, detail="먼저 전체 시간표를 작성해 주세요.")
     data = build_demo_workbook(run)
     return StreamingResponse(
         iter([data]),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="library_demo_schedules.xlsx"'},
+        headers={"Content-Disposition": f'attachment; filename="lissurary-schedule-{datetime.now(SEOUL_TZ):%Y%m%d}.xlsx"'},
     )
 
 
