@@ -125,7 +125,7 @@
       if (!open) {
         selectedTwoPersonSlots.delete(`${button.dataset.day}:${button.dataset.hour}`);
         button.classList.remove("selected");
-        button.textContent = "운영 안 함";
+        button.textContent = "운영 안\u00a0함"; // 좁은 칸에서 "운영 / 안 함"으로 줄바꿈되게
       }
     });
     renderTwoPersonGrid();
@@ -318,7 +318,36 @@
             return `<td><div class="admin-student-schedule-cell ${escapeHtml(value)}" data-day="${escapeHtml(day)}" data-hour="${hour}" data-status="${escapeHtml(value)}" style="${statusStyle(value)}">${escapeHtml(statusLabel(value))}</div></td>`;
           }).join("")}
         </tr>`).join("")}
-      </tbody>`;
+      </tbody>
+      <tfoot><tr>
+        <th>1순위 합계</th>
+        ${cfg.days.map(day => `<td class="popup-day-total" data-day="${escapeHtml(day)}">0시간</td>`).join("")}
+      </tr></tfoot>`;
+    renderStudentSchedulePopupTotals();
+  }
+
+  // 팝업 시간표의 요일별 1순위 시간과 주간 1·2·3순위 합계. 관리자 수정 중에도 칸을 바꿀 때마다 다시 센다.
+  function renderStudentSchedulePopupTotals() {
+    if (!currentAdminSchedule) return;
+    const weekly = {first: 0, second: 0, third: 0};
+    cfg.days.forEach(day => {
+      let firstHours = 0;
+      cfg.hours.forEach(hour => {
+        const value = currentAdminSchedule?.[day]?.[String(hour)];
+        if (value in weekly) weekly[value] += 1;
+        if (value === "first") firstHours += 1;
+      });
+      const cell = document.querySelector(`#studentSchedulePopupTable .popup-day-total[data-day="${CSS.escape(day)}"]`);
+      if (cell) {
+        cell.textContent = `${firstHours}시간`;
+        cell.classList.toggle("zero", firstHours === 0);
+      }
+    });
+    const box = document.getElementById("studentSchedulePopupTotals");
+    if (box) box.innerHTML = `
+      <span class="popup-total first">총 희망 근로시간(1순위) 주 <strong>${weekly.first}시간</strong></span>
+      <span class="popup-total">2순위 ${weekly.second}시간</span>
+      <span class="popup-total">3순위 ${weekly.third}시간</span>`;
   }
 
   function setAdminScheduleEditing(enabled) {
@@ -412,6 +441,7 @@
     cell.className = `admin-student-schedule-cell ${adminScheduleBrush}`;
     cell.setAttribute("style", statusStyle(adminScheduleBrush));
     cell.textContent = statusLabel(adminScheduleBrush);
+    renderStudentSchedulePopupTotals();
   }
 
   async function saveAdminScheduleEdit() {
@@ -519,13 +549,69 @@
     });
   }
 
-  // 모드가 바뀌면 운영 칸이 달라지므로 클릭 시점에 closed 여부를 확인한다.
-  document.getElementById("deskTwoPersonGrid").addEventListener("click", event => {
-    const button = event.target.closest(".desk-count-cell");
-    if (!button || button.classList.contains("closed")) return;
-    const key = `${button.dataset.day}:${button.dataset.hour}`;
-    if (selectedTwoPersonSlots.has(key)) selectedTwoPersonSlots.delete(key);
-    else selectedTwoPersonSlots.add(key);
+  // 데스크 2인 칸 선택: 학생 시간표 입력처럼 누른 채 밀면(마우스·손가락 모두) 지나간 칸을 바꾼다.
+  // 시작 칸이 3명이면 지나간 칸을 2명으로 선택하고, 2명이면 3명으로 해제한다.
+  // 빨리 밀어 중간 칸의 이벤트를 건너뛰어도 직전 칸과 지금 칸 사이를 채워 빠지는 칸이 없게 한다.
+  // 모드가 바뀌면 운영 칸이 달라지므로 누르는 시점에 closed 여부를 확인한다.
+  const deskGrid = document.getElementById("deskTwoPersonGrid");
+  let deskDrag = null;
+  const deskCellAt = target => {
+    const button = target?.closest?.(".desk-count-cell");
+    return button && !button.classList.contains("closed") ? button : null;
+  };
+  const deskKey = button => `${button.dataset.day}:${button.dataset.hour}`;
+  const deskPos = button => ({day: cfg.days.indexOf(button.dataset.day), hour: cfg.hours.indexOf(Number(button.dataset.hour))});
+  const deskCellAtPos = (day, hour) => deskCellAt(deskGrid.querySelector(`.desk-count-cell[data-day="${CSS.escape(cfg.days[day])}"][data-hour="${cfg.hours[hour]}"]`));
+  const setDeskSlot = (button, twoPerson) => {
+    if (twoPerson) selectedTwoPersonSlots.add(deskKey(button));
+    else selectedTwoPersonSlots.delete(deskKey(button));
+  };
+  const slideDeskTo = button => {
+    const to = deskPos(button);
+    const from = deskDrag.last;
+    const steps = Math.max(Math.abs(to.day - from.day), Math.abs(to.hour - from.hour));
+    for (let step = 1; step <= steps; step += 1) {
+      const cell = deskCellAtPos(
+        Math.round(from.day + (to.day - from.day) * step / steps),
+        Math.round(from.hour + (to.hour - from.hour) * step / steps),
+      );
+      if (cell) setDeskSlot(cell, deskDrag.twoPerson);
+    }
+    deskDrag.last = to;
+    renderTwoPersonGrid();
+  };
+  deskGrid.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    const button = deskCellAt(event.target);
+    if (!button) return;
+    event.preventDefault();
+    deskDrag = {pointerId: event.pointerId, twoPerson: !selectedTwoPersonSlots.has(deskKey(button)), last: deskPos(button)};
+    try { deskGrid.setPointerCapture(event.pointerId); } catch (_) {}
+    deskGrid.classList.add("dragging");
+    setDeskSlot(button, deskDrag.twoPerson);
+    renderTwoPersonGrid();
+  });
+  deskGrid.addEventListener("pointermove", event => {
+    if (!deskDrag || event.pointerId !== deskDrag.pointerId) return;
+    event.preventDefault();
+    const button = deskCellAt(document.elementFromPoint(event.clientX, event.clientY));
+    if (button) slideDeskTo(button);
+  });
+  const endDeskDrag = () => {
+    if (!deskDrag) return;
+    try { deskGrid.releasePointerCapture(deskDrag.pointerId); } catch (_) {}
+    deskDrag = null;
+    deskGrid.classList.remove("dragging");
+  };
+  deskGrid.addEventListener("pointerup", endDeskDrag);
+  deskGrid.addEventListener("pointercancel", endDeskDrag);
+  window.addEventListener("pointerup", endDeskDrag);
+  // 마우스·손가락은 pointerdown에서 이미 바꿨으므로, click은 키보드(Enter·Space, detail 0)만 처리한다.
+  deskGrid.addEventListener("click", event => {
+    if (event.detail !== 0) return;
+    const button = deskCellAt(event.target);
+    if (!button) return;
+    setDeskSlot(button, !selectedTwoPersonSlots.has(deskKey(button)));
     renderTwoPersonGrid();
   });
 

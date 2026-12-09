@@ -1024,3 +1024,12 @@ def test_schedules_tab_has_generation_lock_notice():
         login_admin(client)
         page = client.get("/admin").text
         assert 'id="generateLockNotice"' in page
+
+
+def test_admin_page_has_schedule_hour_totals_and_desk_drag_hint():
+    reset_db()
+    with TestClient(app) as client:
+        login_admin(client)
+        page = client.get("/admin").text
+        assert 'id="studentSchedulePopupTotals"' in page
+        assert "누른 채 밀면 지나간 칸이 한 번에" in page
