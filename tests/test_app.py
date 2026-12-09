@@ -124,6 +124,7 @@ def test_full_schedule_is_blocked_until_all_active_students_submit():
         login_admin(client)
         client.post("/api/admin/students", json={"name": "학생A", "student_no": "20260001", "work_type": "A", "active": True})
         client.post("/api/admin/students", json={"name": "학생B", "student_no": "20260002", "work_type": "B", "active": True})
+        assert client.put("/api/admin/student-access", json={"access_mode": "locked"}).status_code == 200
         response = client.post("/api/admin/demo/generate-full", json={"min_staff": 1})
         assert response.status_code == 422
         assert "전원 최종 제출" in response.json()["detail"]
@@ -141,6 +142,7 @@ def test_dummy_full_schedule_preserves_first_choice_targets_and_desk_settings():
         assert students[0]["name"].startswith("더미학생")
         assert all(not item["student_no"].startswith("2022") for item in students)
 
+        assert client.put("/api/admin/student-access", json={"access_mode": "locked"}).status_code == 200
         full_response = client.post("/api/admin/demo/generate-full", json={"min_staff": 5})
         assert full_response.status_code == 200, full_response.text
         full_run = full_response.json()["run"]
@@ -958,3 +960,67 @@ def test_dummy_tool_is_hidden_and_blocked_when_test_tools_are_off(monkeypatch):
         blocked = client.post("/api/admin/demo/generate-students")
         assert blocked.status_code == 404
         assert client.get("/api/admin/students").json()["students"] == []
+
+
+def test_csv_example_opens_in_excel_and_uploads_as_is_or_saved_by_excel():
+    reset_db()
+    with TestClient(app) as client:
+        login_admin(client)
+        example = client.get("/static/students_template.csv").content
+        # BOM이 있어야 Windows 엑셀이 UTF-8로 열어 한글이 깨지지 않는다.
+        assert example.startswith(b"\xef\xbb\xbf")
+        response = client.post(
+            "/api/admin/import-users",
+            data={"mode": "merge"},
+            files={"file": ("students.csv", example, "text/csv")},
+        )
+        assert response.status_code == 200
+        names = {row["name"] for row in client.get("/api/admin/students").json()["students"]}
+        assert names == {"김학생", "이학생", "박학생"}
+
+        # 엑셀에서 "CSV (쉼표로 분리)"로 다시 저장하면 CP949가 된다.
+        saved_by_excel = example.decode("utf-8-sig").replace("김학생", "김학생수정").encode("cp949")
+        response = client.post(
+            "/api/admin/import-users",
+            data={"mode": "merge"},
+            files={"file": ("students.csv", saved_by_excel, "text/csv")},
+        )
+        assert response.status_code == 200
+        names = {row["name"] for row in client.get("/api/admin/students").json()["students"]}
+        assert "김학생수정" in names
+
+
+def test_schedule_generation_is_blocked_while_student_input_is_open():
+    reset_db()
+    with TestClient(app) as client:
+        login_admin(client)
+        assert client.post("/api/admin/demo/generate-students").status_code == 200
+        # 새 DB는 상시 열림이다.
+        assert client.get("/api/admin/student-access").json()["is_open"] is True
+        desk_payload = {"weekly_max_a": 8, "weekly_max_b": 4, "daily_max": 2, "two_person_slots": []}
+        for url, payload in [
+            ("/api/admin/demo/generate-full", {"min_staff": 5}),
+            ("/api/admin/demo/generate-desk", desk_payload),
+            ("/api/admin/demo/generate-schedules", None),
+        ]:
+            blocked = client.post(url, json=payload) if payload is not None else client.post(url)
+            assert blocked.status_code == 409, url
+            assert "잠금" in blocked.json()["detail"]
+        assert client.get("/api/admin/demo/latest").json()["run"] is None
+
+        assert client.put("/api/admin/student-access", json={"access_mode": "locked"}).status_code == 200
+        assert client.post("/api/admin/demo/generate-full", json={"min_staff": 5}).status_code == 200
+        assert client.post("/api/admin/demo/generate-desk", json=desk_payload).status_code == 200
+
+        # 지금이 포함된 기간이면 열림이라 다시 막힌다.
+        reopened = client.put("/api/admin/student-access", json={"access_mode": "always"})
+        assert reopened.status_code == 200 and reopened.json()["is_open"] is True
+        assert client.post("/api/admin/demo/generate-full", json={"min_staff": 5}).status_code == 409
+
+
+def test_schedules_tab_has_generation_lock_notice():
+    reset_db()
+    with TestClient(app) as client:
+        login_admin(client)
+        page = client.get("/admin").text
+        assert 'id="generateLockNotice"' in page

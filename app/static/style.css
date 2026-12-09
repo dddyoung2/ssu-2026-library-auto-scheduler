@@ -201,41 +201,26 @@
 .demo-tools{margin-bottom:18px}
 .demo-tools summary{cursor:pointer;font-weight:850}
 .demo-action-inner{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-top:15px;padding-top:15px;border-top:1px solid var(--line)}
-.student-manage-table input,.student-manage-table select{min-width:120px;padding:8px 9px;border:1px solid var(--line);border-radius:9px;background:#fff;font:inherit}
-.student-manage-table .student-name{min-width:110px}
-.student-manage-table .student-no{min-width:140px}
+.student-manage-table input,.student-manage-table select{min-width:0;padding:8px 9px;border:1px solid var(--line);border-radius:9px;background:#fff;font:inherit}
+.student-manage-table .student-name{width:120px}
+.student-manage-table .student-no{width:120px}
+.student-manage-table select{width:96px}
+.student-manage-table .roster-time{font-size:13px;color:var(--muted)}
 .student-manage-table tr.inactive-row{opacity:.62;background:#f7f8fa}
-/* v4.7.1: 학생 정보만 가로 스크롤하고 시간표/관리 버튼 열은 오른쪽에 고정 */
-.student-manage-table{min-width:1320px}
-.student-manage-table th:nth-last-child(2),
-.student-manage-table td:nth-last-child(2){
-  position:sticky;
-  right:116px;
-  width:132px;
-  min-width:132px;
-  max-width:132px;
-  text-align:center;
-  background:#fff;
-  z-index:3;
+/* 명단 표: 넓은 화면에서는 시간표·관리 버튼 열을 오른쪽에 고정하고, 휴대폰 폭(820px 이하)에서는
+   고정 열이 이름·학번을 가리므로 고정하지 않고 표 전체를 가로 스크롤한다. */
+.student-manage-table{min-width:980px}
+.student-manage-table th:nth-last-child(-n+2),.student-manage-table td:nth-last-child(-n+2){text-align:center}
+@media(min-width:821px){
+  .student-manage-table th:nth-last-child(2),
+  .student-manage-table td:nth-last-child(2){position:sticky;right:124px;width:140px;min-width:140px;background:#fff;z-index:3}
+  .student-manage-table th:last-child,
+  .student-manage-table td:last-child{position:sticky;right:0;width:124px;min-width:124px;background:#fff;z-index:3}
+  .student-manage-table thead th:nth-last-child(2),
+  .student-manage-table thead th:last-child{z-index:4}
+  .student-manage-table tr.inactive-row td:nth-last-child(2),
+  .student-manage-table tr.inactive-row td:last-child{background:#f7f8fa}
 }
-.student-manage-table th:last-child,
-.student-manage-table td:last-child{
-  position:sticky;
-  right:0;
-  width:116px;
-  min-width:116px;
-  max-width:116px;
-  text-align:center;
-  background:#fff;
-  z-index:3;
-}
-.student-manage-table thead th:nth-last-child(2),
-.student-manage-table thead th:last-child{
-  background:#fff;
-  z-index:4;
-}
-.student-manage-table tr.inactive-row td:nth-last-child(2),
-.student-manage-table tr.inactive-row td:last-child{background:#f7f8fa}
 .student-manage-table .view-student-schedule,
 .student-manage-table .save-student{white-space:nowrap}
 /* 수정 저장 전 값이 바뀐 행 */
@@ -551,3 +536,7 @@
 .reset-note.ok{color:#146b3a}
 .reset-note.warn{color:#9b241a}
 @media(max-width:1100px){.reset-grid{grid-template-columns:1fr}}
+/* 학생 입력이 열려 있을 때 시간표 작성 탭 맨 위 안내 */
+.generate-lock-notice{margin-bottom:18px}
+.generate-lock-notice[hidden]{display:none}
+.generate-lock-notice p{margin:6px 0 0}

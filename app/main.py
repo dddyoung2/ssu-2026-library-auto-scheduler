@@ -170,6 +170,16 @@ def current_student_id(request: Request) -> int:
     return student_id
 
 
+def require_input_locked_for_generation() -> None:
+    """시간표 생성은 학생 입력이 닫혀 있을 때만 허용한다.
+
+    학생이 시간표를 다시 저장하면 생성 결과가 지워지므로(save_student_schedule), 입력이 열린 채로
+    생성하면 결과나 이미 받은 엑셀이 최신 제출과 어긋날 수 있다. 관리자 대리수정·초기화와 같은 기준.
+    """
+    if student_access_status()["is_open"]:
+        raise HTTPException(status_code=409, detail="학생 입력이 열려 있어 시간표를 작성할 수 없습니다. 입력 상태를 잠금으로 저장한 뒤 작성해 주세요.")
+
+
 def require_admin(request: Request) -> None:
     admin_id = request.session.get("admin_id")
     if request.session.get("admin") is not True or not isinstance(admin_id, str) or not admin_id_is_active(admin_id):
@@ -584,6 +594,7 @@ def api_generate_dummy_students(request: Request):
 @app.post("/api/admin/demo/generate-full")
 def api_generate_full_schedule(request: Request, payload: FullScheduleSettings):
     require_admin(request)
+    require_input_locked_for_generation()
     readiness = schedule_generation_readiness()
     if readiness["active_count"] == 0:
         raise HTTPException(status_code=422, detail="먼저 근로학생 명단을 등록해 주세요.")
@@ -609,6 +620,7 @@ def api_generate_full_schedule(request: Request, payload: FullScheduleSettings):
 @app.post("/api/admin/demo/generate-desk")
 def api_generate_desk_schedule(request: Request, payload: DeskScheduleSettings):
     require_admin(request)
+    require_input_locked_for_generation()
     students = scheduler_students()
     latest = latest_schedule_run()
     if latest is None or not latest.get("full_schedule"):
@@ -631,6 +643,7 @@ def api_generate_desk_schedule(request: Request, payload: DeskScheduleSettings):
 def api_generate_demo_schedules(request: Request):
     """v4.2 호환용 기존 데모 엔드포인트."""
     require_admin(request)
+    require_input_locked_for_generation()
     students = scheduler_students()
     if len(students) < 5:
         raise HTTPException(status_code=422, detail="먼저 더미데이터를 생성해 주세요.")
