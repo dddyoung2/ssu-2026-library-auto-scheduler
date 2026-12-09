@@ -346,8 +346,8 @@
     const box = document.getElementById("studentSchedulePopupTotals");
     if (box) box.innerHTML = `
       <span class="popup-total first">총 희망 근로시간(1순위) 주 <strong>${weekly.first}시간</strong></span>
-      <span class="popup-total">2순위 ${weekly.second}시간</span>
-      <span class="popup-total">3순위 ${weekly.third}시간</span>`;
+      <span class="popup-total">2순위 <strong>${weekly.second}시간</strong></span>
+      <span class="popup-total">3순위 <strong>${weekly.third}시간</strong></span>`;
   }
 
   function setAdminScheduleEditing(enabled) {
